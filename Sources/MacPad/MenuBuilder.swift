@@ -67,6 +67,7 @@ enum MenuBuilder {
         add(file, "New", #selector(MainWindowController.newDocument(_:)), "n")
         add(file, "New Terminal Tab", #selector(MainWindowController.newTerminalTab(_:)), "`", [.control])
         add(file, "Open…", #selector(MainWindowController.openDocument(_:)), "o")
+        add(file, "Open Folder…", #selector(MainWindowController.openFolder(_:)), "o", [.command, .option])
         let recent = sub(file, "Open Recent")
         recent.delegate = c
         add(file, "Reopen Closed Tab", #selector(MainWindowController.reopenClosedTab(_:)), "t", [.command, .shift])
@@ -214,6 +215,9 @@ enum MenuBuilder {
         add(view, "Line Numbers", #selector(MainWindowController.toggleLineNumbers(_:)))
         add(view, "Highlight Current Line", #selector(MainWindowController.toggleCurrentLine(_:)))
         add(view, "Show Invisible Characters", #selector(MainWindowController.toggleInvisibles(_:)))
+        view.addItem(.separator())
+        add(view, "File Explorer", #selector(MainWindowController.toggleExplorer(_:)), "e", [.command, .control])
+        add(view, "Show Hidden Files", #selector(MainWindowController.toggleHiddenFiles(_:)), ".", [.command, .shift])
         view.addItem(.separator())
         add(view, "Zoom In", #selector(MainWindowController.zoomIn(_:)), "=")
         add(view, "Zoom Out", #selector(MainWindowController.zoomOut(_:)), "-")

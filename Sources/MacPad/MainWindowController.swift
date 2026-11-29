@@ -1,7 +1,7 @@
 import AppKit
 
 /// The single main window: tab bar, find bar, editor area and status bar. Owns all open documents.
-final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuItemValidation, NSMenuDelegate {
+final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuItemValidation, NSMenuDelegate, NSSplitViewDelegate {
     private(set) var docs: [Document] = []
     private var currentIndex = -1
     var current: Document? { docs.indices.contains(currentIndex) ? docs[currentIndex] : nil }
@@ -10,6 +10,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     let findBar = FindBarView()
     let statusBar = StatusBarView()
     private let editorContainer = NSView()
+    let explorer = FileExplorerView()
+    private let splitView = NSSplitView()
+    private var explorerWidth: CGFloat = 240
     private let session = SessionStore()
     private var closedFiles: [URL] = []
     private var autosaveTimer: Timer?
@@ -31,6 +34,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         wireCallbacks()
         restoreSession()
         if docs.isEmpty { newDocument(nil) }
+        setUpExplorer()
         // Terminal colors are fixed values, so refresh them when light/dark mode changes
         appearanceObservation = NSApp.observe(\.effectiveAppearance) { [weak self] _, _ in
             DispatchQueue.main.async { self?.docs.forEach { $0.terminal?.applyPreferences() } }
@@ -51,18 +55,37 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         let content = NSView()
         window.contentView = content
 
+        // Sidebar (file explorer) | main area (tabs, find bar, editor, status bar)
+        splitView.isVertical = true
+        splitView.dividerStyle = .thin
+        splitView.delegate = self
+        splitView.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(splitView)
+        NSLayoutConstraint.activate([
+            splitView.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            splitView.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            splitView.topAnchor.constraint(equalTo: content.topAnchor),
+            splitView.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+        ])
+        let mainArea = NSView()
+        explorer.frame = NSRect(x: 0, y: 0, width: explorerWidth, height: 600)
+        splitView.addArrangedSubview(explorer)
+        splitView.addArrangedSubview(mainArea)
+        splitView.setHoldingPriority(NSLayoutConstraint.Priority(260), forSubviewAt: 0)
+        splitView.setHoldingPriority(NSLayoutConstraint.Priority(250), forSubviewAt: 1)
+
         let stack = NSStackView()
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.distribution = .fill
         stack.spacing = 0
         stack.translatesAutoresizingMaskIntoConstraints = false
-        content.addSubview(stack)
+        mainArea.addSubview(stack)
         NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: content.leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: content.trailingAnchor),
-            stack.topAnchor.constraint(equalTo: content.topAnchor),
-            stack.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+            stack.leadingAnchor.constraint(equalTo: mainArea.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: mainArea.trailingAnchor),
+            stack.topAnchor.constraint(equalTo: mainArea.topAnchor),
+            stack.bottomAnchor.constraint(equalTo: mainArea.bottomAnchor),
         ])
 
         for view in [tabBar, findBar, editorContainer, statusBar] as [NSView] {
@@ -81,6 +104,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             view.setContentCompressionResistancePriority(.required, for: .vertical)
         }
         findBar.isHidden = true
+        explorer.isHidden = !Prefs.showExplorer
     }
 
     private func wireCallbacks() {
@@ -153,6 +177,105 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         return c
     }
 
+    // MARK: - File explorer
+
+    private func setUpExplorer() {
+        explorer.showHidden = Prefs.showHiddenFiles
+        var root = Prefs.explorerRoot.map { URL(fileURLWithPath: $0) }
+        if let r = root, !FileManager.default.fileExists(atPath: r.path) { root = nil }
+        explorer.setRoot(root ?? current?.url?.deletingLastPathComponent() ?? FileManager.default.homeDirectoryForCurrentUser)
+        explorer.highlight(current?.url)
+        explorer.onOpenFile = { [weak self] url in
+            guard let self else { return }
+            self.open(urls: [url])
+            self.focusCurrent()
+        }
+        explorer.onChooseFolder = { [weak self] in self?.openFolder(nil) }
+        explorer.onToggleHidden = { [weak self] in self?.toggleHiddenFiles(nil) }
+        explorer.onContext = { [weak self] url, action in
+            guard let self else { return }
+            var isDir: ObjCBool = false
+            FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir)
+            let folder = isDir.boolValue ? url : url.deletingLastPathComponent()
+            switch action {
+            case .open: self.open(urls: [url])
+            case .revealInFinder: NSWorkspace.shared.activateFileViewerSelecting([url])
+            case .copyPath:
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(url.path, forType: .string)
+            case .newTerminalHere: self.newTerminal(in: folder)
+            case .openInTerminal: self.openTerminal(at: folder)
+            case .setAsRoot: self.setExplorerRoot(url)
+            }
+        }
+        // Pick up files added/removed by other apps
+        NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, !self.explorer.isHidden else { return }
+                self.explorer.refresh()
+                self.explorer.highlight(self.current?.url)
+            }
+        }
+        // Remember the sidebar width; first launch starts at 240 pt
+        let hasSavedWidth = UserDefaults.standard.object(forKey: "NSSplitView Subview Frames ExplorerSplit") != nil
+        splitView.autosaveName = "ExplorerSplit"
+        if !hasSavedWidth {
+            DispatchQueue.main.async { [weak self] in
+                guard let self, !self.explorer.isHidden else { return }
+                self.splitView.setPosition(self.explorerWidth, ofDividerAt: 0)
+            }
+        }
+    }
+
+    func setExplorerRoot(_ url: URL) {
+        Prefs.explorerRoot = url.path
+        explorer.setRoot(url)
+        explorer.highlight(current?.url)
+        if explorer.isHidden { toggleExplorer(nil) }
+    }
+
+    @objc func openFolder(_ sender: Any?) {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.prompt = "Open Folder"
+        panel.directoryURL = explorer.root ?? current?.url?.deletingLastPathComponent()
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        setExplorerRoot(url)
+    }
+
+    @objc func toggleExplorer(_ sender: Any?) {
+        let show = explorer.isHidden
+        if !show { explorerWidth = explorer.frame.width }
+        explorer.isHidden = !show
+        Prefs.showExplorer = show
+        splitView.adjustSubviews()
+        if show {
+            splitView.setPosition(explorerWidth, ofDividerAt: 0)
+            explorer.refresh()
+            explorer.highlight(current?.url)
+        }
+    }
+
+    @objc func toggleHiddenFiles(_ sender: Any?) {
+        Prefs.showHiddenFiles.toggle()
+        explorer.showHidden = Prefs.showHiddenFiles
+        if explorer.isHidden { toggleExplorer(nil) }
+    }
+
+    // MARK: - NSSplitViewDelegate
+
+    func splitView(_ splitView: NSSplitView, constrainMinCoordinate proposedMinimumPosition: CGFloat, ofSubviewAt dividerIndex: Int) -> CGFloat {
+        140
+    }
+
+    func splitView(_ splitView: NSSplitView, constrainMaxCoordinate proposedMaximumPosition: CGFloat, ofSubviewAt dividerIndex: Int) -> CGFloat {
+        max(140, splitView.bounds.width - 360)
+    }
+
+    func splitView(_ splitView: NSSplitView, canCollapseSubview subview: NSView) -> Bool { false }
+
     // MARK: - Documents
 
     private func attach(_ doc: Document) {
@@ -195,6 +318,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             editorContainer.addSubview(content)
         }
         if doc.isTerminal { findBar.isHidden = true }
+        explorer.highlight(doc.url)
         focusCurrent()
         if !doc.isTerminal, let pending = doc.pendingSelection {
             doc.pendingSelection = nil
@@ -283,7 +407,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
                 continue
             }
             if isDir.boolValue {
-                findInFiles.present(directory: url, query: nil)
+                setExplorerRoot(url)
                 continue
             }
             if let i = docs.firstIndex(where: { $0.isSameFile(url) }) {
@@ -333,6 +457,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         if wasPlain { doc.editor.language = Language.detect(url: url, text: doc.text) }
         RecentFiles.add(url)
         refreshAll()
+        explorer.refresh()
+        explorer.highlight(url)
         return true
     }
 
@@ -626,7 +752,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     /// Opens macOS Terminal in the document's folder (home folder for unsaved tabs).
     func openTerminal(for doc: Document?) {
-        let folder = terminalFolder(for: doc) ?? FileManager.default.homeDirectoryForCurrentUser
+        openTerminal(at: terminalFolder(for: doc) ?? FileManager.default.homeDirectoryForCurrentUser)
+    }
+
+    func openTerminal(at folder: URL) {
         guard let terminal = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Terminal") else {
             showAlert("Couldn't find the Terminal app.")
             return
@@ -1111,6 +1240,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         case #selector(setMarkdownViewMode(_:)):
             let modes: [Int: EditorView.ViewMode] = [1: .source, 2: .split, 3: .rendered]
             item.state = modes[item.tag] == current?.editor.viewMode ? .on : .off
+        case #selector(toggleExplorer(_:)): item.state = explorer.isHidden ? .off : .on
+        case #selector(toggleHiddenFiles(_:)): item.state = Prefs.showHiddenFiles ? .on : .off
         case #selector(setAppearance(_:)):
             item.state = (item.representedObject as? String) == Prefs.appearance ? .on : .off
         case #selector(setMarkdownOpenMode(_:)):

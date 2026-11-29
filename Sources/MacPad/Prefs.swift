@@ -15,6 +15,8 @@ enum Prefs {
             "highlightCurrentLine": true,
             "showInvisibles": false,
             "markdownOpenMode": "rendered",
+            "showExplorer": true,
+            "showHiddenFiles": false,
         ])
     }
 
@@ -69,6 +71,22 @@ enum Prefs {
         case "dark": NSApp.appearance = NSAppearance(named: .darkAqua)
         default: NSApp.appearance = nil
         }
+    }
+
+    static var showExplorer: Bool {
+        get { d.bool(forKey: "showExplorer") }
+        set { d.set(newValue, forKey: "showExplorer") }
+    }
+
+    static var showHiddenFiles: Bool {
+        get { d.bool(forKey: "showHiddenFiles") }
+        set { d.set(newValue, forKey: "showHiddenFiles") }
+    }
+
+    /// Folder shown in the file explorer (nil = not chosen yet).
+    static var explorerRoot: String? {
+        get { d.string(forKey: "explorerRoot") }
+        set { d.set(newValue, forKey: "explorerRoot") }
     }
 
     static var editorFont: NSFont {
