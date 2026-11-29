@@ -192,6 +192,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         }
         explorer.onChooseFolder = { [weak self] in self?.openFolder(nil) }
         explorer.onToggleHidden = { [weak self] in self?.toggleHiddenFiles(nil) }
+        explorer.onHide = { [weak self] in self?.toggleExplorer(nil) }
+        statusBar.onToggleExplorer = { [weak self] in self?.toggleExplorer(nil) }
+        statusBar.setExplorerVisible(!explorer.isHidden)
         explorer.onContext = { [weak self] url, action in
             guard let self else { return }
             var isDir: ObjCBool = false
@@ -250,6 +253,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         if !show { explorerWidth = explorer.frame.width }
         explorer.isHidden = !show
         Prefs.showExplorer = show
+        statusBar.setExplorerVisible(show)
         splitView.adjustSubviews()
         if show {
             splitView.setPosition(explorerWidth, ofDividerAt: 0)

@@ -8,6 +8,7 @@ final class FileExplorerView: NSView, NSOutlineViewDataSource, NSOutlineViewDele
     var onContext: ((URL, ContextAction) -> Void)?
     var onChooseFolder: (() -> Void)?
     var onToggleHidden: (() -> Void)?
+    var onHide: (() -> Void)?
 
     private(set) var root: URL?
     var showHidden = false { didSet { if showHidden != oldValue { refresh() } } }
@@ -50,8 +51,9 @@ final class FileExplorerView: NSView, NSOutlineViewDataSource, NSOutlineViewDele
         let folderButton = iconButton("folder", tip: "Choose Folder…", action: #selector(chooseFolder))
         configureHiddenButton()
         let refreshButton = iconButton("arrow.clockwise", tip: "Refresh", action: #selector(refreshClicked))
+        let hideButton = iconButton("sidebar.left", tip: "Hide File Explorer (⌃⌘E)", action: #selector(hideClicked))
 
-        let header = NSStackView(views: [titleLabel, NSView(), folderButton, hiddenButton, refreshButton])
+        let header = NSStackView(views: [titleLabel, NSView(), folderButton, hiddenButton, refreshButton, hideButton])
         header.orientation = .horizontal
         header.spacing = 4
         header.edgeInsets = NSEdgeInsets(top: 0, left: 10, bottom: 0, right: 6)
@@ -279,6 +281,7 @@ final class FileExplorerView: NSView, NSOutlineViewDataSource, NSOutlineViewDele
     @objc private func chooseFolder() { onChooseFolder?() }
     @objc private func toggleHiddenClicked() { onToggleHidden?() }
     @objc private func refreshClicked() { refresh() }
+    @objc private func hideClicked() { onHide?() }
 
     // MARK: - Context menu
 

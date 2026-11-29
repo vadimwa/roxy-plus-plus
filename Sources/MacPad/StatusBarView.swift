@@ -16,6 +16,8 @@ final class StatusBarView: NSView {
     var onLanguage: ((String) -> Void)?
     var onLineEnding: ((LineEnding) -> Void)?
     var onEncoding: ((FileEncoding) -> Void)?
+    var onToggleExplorer: (() -> Void)?
+    let explorerButton = NSButton()
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -26,6 +28,13 @@ final class StatusBarView: NSView {
             label.lineBreakMode = .byTruncatingTail
         }
         infoLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        explorerButton.image = NSImage(systemSymbolName: "sidebar.left", accessibilityDescription: "File Explorer")
+        explorerButton.isBordered = false
+        explorerButton.target = self
+        explorerButton.action = #selector(explorerClicked)
+        explorerButton.setContentHuggingPriority(.required, for: .horizontal)
+        setExplorerVisible(true)
 
         languagePopup.addItems(withTitles: Language.all.map { $0.name })
         lineEndingPopup.addItems(withTitles: LineEnding.allCases.map { $0.label })
@@ -56,7 +65,7 @@ final class StatusBarView: NSView {
         spacer.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
         spacer.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(1), for: .horizontal)
 
-        let stack = NSStackView(views: [positionLabel, infoLabel, spacer, modeControl, languagePopup, lineEndingPopup, encodingPopup])
+        let stack = NSStackView(views: [explorerButton, positionLabel, infoLabel, spacer, modeControl, languagePopup, lineEndingPopup, encodingPopup])
         stack.orientation = .horizontal
         stack.distribution = .fill
         stack.alignment = .centerY
@@ -90,6 +99,13 @@ final class StatusBarView: NSView {
         if let i = LineEnding.allCases.firstIndex(of: lineEnding) { lineEndingPopup.selectItem(at: i) }
         if let i = FileEncoding.allCases.firstIndex(of: encoding) { encodingPopup.selectItem(at: i) }
     }
+
+    func setExplorerVisible(_ visible: Bool) {
+        explorerButton.contentTintColor = visible ? .controlAccentColor : .secondaryLabelColor
+        explorerButton.toolTip = visible ? "Hide File Explorer (⌃⌘E)" : "Show File Explorer (⌃⌘E)"
+    }
+
+    @objc private func explorerClicked() { onToggleExplorer?() }
 
     /// Terminal tabs hide the language / line ending / encoding controls.
     func setTerminalMode(_ on: Bool) {
