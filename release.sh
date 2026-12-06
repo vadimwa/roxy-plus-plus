@@ -77,7 +77,7 @@ echo "  https://github.com/${REPO}/releases/tag/v${VERSION}"
 
 # ---------- 4. Update this Mac (optional) ----------
 echo ""
-read -r -p "Update roxy++ on this Mac now? It will quit roxy++ first — save your work. [y/N] " answer
+read -r -p "Update roxy++ on this Mac now? It will quit roxy++ first — save your work. [y/N] " answer || answer=""
 if [[ "${answer}" =~ ^[Yy]$ ]]; then
   osascript -e 'tell application "roxy++" to quit' >/dev/null 2>&1 || true
   sleep 2
