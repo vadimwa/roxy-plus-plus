@@ -12,6 +12,11 @@ final class EditorView: NSView, NSTextViewDelegate {
     private var previewWork: DispatchWorkItem?
     private var splitView: NSSplitView?
     private var preview: MarkdownPreviewView?
+    private var csvTable: CSVTableView?
+    private var isApplyingTableEdit = false
+
+    /// CSV / TSV files show a table instead of a Markdown preview.
+    var isCSV: Bool { language.id == "csv" || language.id == "tsv" }
 
     private var isApplyingRenderedEdit = false
     /// YAML front matter is kept out of the rendered view and re-attached on edits.
@@ -204,6 +209,7 @@ final class EditorView: NSView, NSTextViewDelegate {
 
     func setViewMode(_ mode: ViewMode) {
         guard mode != viewMode else { return }
+        csvTable?.commitEditing()
         if viewMode == .rendered, let preview {
             // Pull in the last edits before leaving the rendered editor.
             preview.flushEdits { [weak self] in self?.applyViewMode(mode) }
@@ -215,8 +221,11 @@ final class EditorView: NSView, NSTextViewDelegate {
     private func applyViewMode(_ mode: ViewMode) {
         guard mode != viewMode else { return }
         let hadFocus = window?.firstResponder === textView || (preview?.containsFirstResponder ?? false)
+            || (csvTable?.containsFirstResponder ?? false)
         preview?.removeFromSuperview()
         preview = nil
+        csvTable?.removeFromSuperview()
+        csvTable = nil
         splitView?.removeFromSuperview()
         splitView = nil
         scrollView.removeFromSuperview()
@@ -227,6 +236,29 @@ final class EditorView: NSView, NSTextViewDelegate {
             scrollView.frame = bounds
             scrollView.autoresizingMask = [.width, .height]
             addSubview(scrollView)
+        case .split where isCSV, .rendered where isCSV:
+            let t = makeCSVTable()
+            if mode == .split {
+                let split = NSSplitView(frame: bounds)
+                split.isVertical = false
+                split.dividerStyle = .thin
+                split.autoresizingMask = [.width, .height]
+                let top = floor(bounds.height * 0.4)
+                scrollView.frame = NSRect(x: 0, y: 0, width: bounds.width, height: top)
+                t.frame = NSRect(x: 0, y: top + 1, width: bounds.width, height: bounds.height - top - 1)
+                split.addSubview(scrollView)
+                split.addSubview(t)
+                addSubview(split)
+                split.adjustSubviews()
+                split.setPosition(top, ofDividerAt: 0)
+                splitView = split
+            } else {
+                t.frame = bounds
+                t.autoresizingMask = [.width, .height]
+                addSubview(t)
+            }
+            csvTable = t
+            t.update(text: textView.string)
         case .split:
             let half = floor(bounds.width / 2)
             let split = NSSplitView(frame: bounds)
@@ -260,9 +292,25 @@ final class EditorView: NSView, NSTextViewDelegate {
         onViewModeChange?()
     }
 
+    private func makeCSVTable() -> CSVTableView {
+        let t = CSVTableView(frame: bounds)
+        t.delimiter = language.id == "tsv" ? 0x09 : CSVDocument.sniffDelimiter(textView.string as NSString)
+        t.undoManagerProvider = { [weak self] in self?.undo }
+        t.onEdit = { [weak self, weak t] range, text in
+            guard let self else { return }
+            self.isApplyingTableEdit = true
+            self.textView.replace(range, with: text)
+            self.isApplyingTableEdit = false
+            t?.editApplied(text: self.textView.string)
+        }
+        return t
+    }
+
     /// Gives keyboard focus to whichever view is editing this document.
     func focus() {
-        if viewMode == .rendered, let preview {
+        if viewMode == .rendered, let csvTable {
+            csvTable.focus()
+        } else if viewMode == .rendered, let preview {
             preview.focusEditor()
         } else {
             window?.makeFirstResponder(textView)
@@ -271,6 +319,7 @@ final class EditorView: NSView, NSTextViewDelegate {
 
     /// Delivers pending edits from the rendered editor (call before saving).
     func flushRenderedEdits(_ completion: @escaping () -> Void) {
+        csvTable?.commitEditing()
         if viewMode == .rendered, let preview {
             preview.flushEdits(completion)
         } else {
@@ -287,6 +336,10 @@ final class EditorView: NSView, NSTextViewDelegate {
     }
 
     func findInRendered(_ text: String, backwards: Bool, caseSensitive: Bool, wraps: Bool, completion: @escaping (Bool) -> Void) {
+        if let csvTable {
+            completion(csvTable.find(text, backwards: backwards, caseSensitive: caseSensitive, wraps: wraps))
+            return
+        }
         guard let preview else { completion(false); return }
         preview.find(text, backwards: backwards, caseSensitive: caseSensitive, wraps: wraps, completion: completion)
     }
@@ -313,10 +366,12 @@ final class EditorView: NSView, NSTextViewDelegate {
     }
 
     private func schedulePreview() {
-        guard preview != nil, !isApplyingRenderedEdit else { return }
+        guard preview != nil || csvTable != nil, !isApplyingRenderedEdit, !isApplyingTableEdit else { return }
         previewWork?.cancel()
         let work = DispatchWorkItem { [weak self] in
-            guard let self, let preview = self.preview else { return }
+            guard let self else { return }
+            if let table = self.csvTable { table.update(text: self.textView.string); return }
+            guard let preview = self.preview else { return }
             preview.update(markdown: self.renderSource())
         }
         previewWork = work
@@ -331,6 +386,12 @@ final class EditorView: NSView, NSTextViewDelegate {
     }
 
     private func applyLanguage() {
+        // A table / preview built for another language no longer fits.
+        if viewMode != .source, (csvTable != nil) != isCSV { setViewMode(.source) }
+        if let csvTable {
+            csvTable.delimiter = language.id == "tsv" ? 0x09 : CSVDocument.sniffDelimiter(textView.string as NSString)
+            csvTable.update(text: textView.string)
+        }
         textView.markdownMode = language.id == "markdown"
         textView.lineComment = language.lineComment
         textView.blockComment = language.blockComment
@@ -409,7 +470,7 @@ final class EditorView: NSView, NSTextViewDelegate {
 
     @objc private func didScroll(_ note: Notification) {
         ruler.needsDisplay = true
-        if viewMode == .split { preview?.scroll(toFraction: editorScrollFraction()) }
+        if viewMode == .split && csvTable == nil { preview?.scroll(toFraction: editorScrollFraction()) }
         if (textView.string as NSString).length > EditorView.fullHighlightLimit {
             scheduleHighlight(delay: 0.08)
         }

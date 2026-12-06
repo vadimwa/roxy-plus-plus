@@ -114,9 +114,12 @@ final class StatusBarView: NSView {
     }
 
     /// `mode`: 3 formatted, 2 split, 1 source; nil hides the control (non-Markdown files).
-    func setMarkdownMode(_ mode: Int?) {
+    /// `table`: CSV/TSV files call the first mode "Table".
+    func setMarkdownMode(_ mode: Int?, table: Bool = false) {
         guard let mode else { modeControl.isHidden = true; return }
         modeControl.isHidden = false
+        modeControl.setLabel(table ? "Table" : "Formatted", forSegment: 0)
+        modeControl.toolTip = table ? "How to show this table file" : "How to show this Markdown file"
         modeControl.selectedSegment = [3: 0, 2: 1, 1: 2][mode] ?? 2
     }
 

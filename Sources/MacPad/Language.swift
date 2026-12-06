@@ -99,6 +99,22 @@ extension Language {
             ]
         },
 
+        .make("csv", "CSV") { l in
+            l.extensions = ["csv"]
+            l.primary = [(.string, #""(?:[^"]|"")*"?"#)]
+            l.secondary = [
+                (.number, #"(?<=^|[,;|\t])\s*-?\d+(?:\.\d+)?\s*(?=$|[,;|\t])"#),
+                (.meta, #"[,;|\t]"#),
+            ]
+        },
+
+        .make("tsv", "TSV (Tab-Separated)") { l in
+            l.extensions = ["tsv", "tab"]
+            l.secondary = [
+                (.number, #"(?<=^|\t)-?\d+(?:\.\d+)?(?=$|\t)"#),
+            ]
+        },
+
         .make("dockerfile", "Dockerfile") { l in
             l.extensions = ["dockerfile"]
             l.fileNames = ["Dockerfile", "Containerfile"]

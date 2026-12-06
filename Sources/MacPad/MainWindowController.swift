@@ -687,8 +687,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         statusBar.update(position: position, info: info, languageID: doc.editor.language.id,
                          lineEnding: doc.lineEnding, encoding: doc.encoding)
         let modeTags: [EditorView.ViewMode: Int] = [.source: 1, .split: 2, .rendered: 3]
-        let isMarkdown = doc.editor.language.id == "markdown" || doc.editor.viewMode != .source
-        statusBar.setMarkdownMode(isMarkdown ? modeTags[doc.editor.viewMode] : nil)
+        let hasModes = doc.editor.language.id == "markdown" || doc.editor.isCSV || doc.editor.viewMode != .source
+        statusBar.setMarkdownMode(hasModes ? modeTags[doc.editor.viewMode] : nil, table: doc.editor.isCSV)
     }
 
     private func showAlert(_ message: String, info: String = "") {
@@ -1066,12 +1066,17 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     func setLanguage(id: String) {
         guard let doc = currentTextDoc else { return }
         doc.editor.language = Language.byID(id)
-        refreshStatus()
+        DispatchQueue.main.async { [weak self] in self?.refreshStatus() }
     }
 
     // MARK: - Markdown
 
     private func applyMarkdownOpenMode(_ doc: Document) {
+        if doc.editor.isCSV {
+            // Table files open as a table, unless they're too big to parse comfortably.
+            if (doc.editor.textView.string as NSString).length < 50_000_000 { doc.editor.setViewMode(.rendered) }
+            return
+        }
         guard doc.editor.language.id == "markdown",
               let mode = EditorView.ViewMode(rawValue: Prefs.markdownOpenMode), mode != .source else { return }
         doc.editor.setViewMode(mode)
