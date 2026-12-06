@@ -3,6 +3,7 @@
 #
 # Usage:
 #   bash release.sh 1.3 "What changed in this version"
+#   YES=1 bash release.sh 1.3 "…"     (no confirmation question)
 #
 # Commit your code changes first. If dist/roxy++-<version>.dmg already exists it is reused;
 # set REBUILD=1 to build it again. The tap folder defaults to ~/Downloads/dev/homebrew-tap (override with TAP_DIR).
@@ -47,8 +48,10 @@ echo "  • push code to github.com/${REPO}"
 echo "  • create release v${VERSION} with $(basename "${ASSET}")"
 echo "  • update the Homebrew tap (sha256 ${SHA:0:12}…)"
 echo "  • notes: ${NOTES}"
-read -r -p "Publish? [y/N] " answer
-[[ "${answer}" =~ ^[Yy]$ ]] || { echo "Cancelled. Nothing was published."; exit 0; }
+if [ "${YES:-0}" != "1" ]; then
+  read -r -p "Publish? [y/N] " answer || answer=""
+  [[ "${answer}" =~ ^[Yy]$ ]] || { echo "Cancelled. Nothing was published. (Set YES=1 to skip this question.)"; exit 0; }
+fi
 
 # ---------- 1. Code ----------
 echo "▸ Pushing code…"
