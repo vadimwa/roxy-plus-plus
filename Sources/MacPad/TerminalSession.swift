@@ -9,6 +9,7 @@ final class TerminalSession: NSObject, LocalProcessTerminalViewDelegate {
     private(set) var title = ""
     var onTitleChange: (() -> Void)?
     var onExit: (() -> Void)?
+    private var directoryTimer: Timer?
 
     init(directory: URL?) {
         view = LocalProcessTerminalView(frame: NSRect(x: 0, y: 0, width: 800, height: 500))
@@ -18,6 +19,30 @@ final class TerminalSession: NSObject, LocalProcessTerminalViewDelegate {
         view.optionAsMetaKey = false // keep ⌥ for typing special characters, like Terminal's default
         applyPreferences()
         start()
+        // Most shells don't report `cd` to the terminal (zsh only does inside Apple's Terminal),
+        // so read the shell's current folder from the system instead.
+        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.refreshDirectory() } }
+        RunLoop.main.add(timer, forMode: .common)
+        directoryTimer = timer
+    }
+
+    deinit { directoryTimer?.invalidate() }
+
+    private func refreshDirectory() {
+        guard let pid = view.process?.shellPid, pid > 0, let path = TerminalSession.currentDirectory(of: pid),
+              !path.isEmpty, path != directory else { return }
+        directory = path
+        onTitleChange?()
+    }
+
+    /// Working directory of a process (empty/nil if it can't be read).
+    private static func currentDirectory(of pid: pid_t) -> String? {
+        var info = proc_vnodepathinfo()
+        let size = Int32(MemoryLayout<proc_vnodepathinfo>.size)
+        guard proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &info, size) == size else { return nil }
+        return withUnsafePointer(to: &info.pvi_cdir.vip_path) {
+            $0.withMemoryRebound(to: CChar.self, capacity: Int(MAXPATHLEN)) { String(cString: $0) }
+        }
     }
 
     var folderName: String { (directory as NSString).lastPathComponent }
@@ -52,6 +77,7 @@ final class TerminalSession: NSObject, LocalProcessTerminalViewDelegate {
     }
 
     func terminate() {
+        directoryTimer?.invalidate()
         guard view.process?.running == true else { return }
         view.terminate()
     }
@@ -77,6 +103,9 @@ final class TerminalSession: NSObject, LocalProcessTerminalViewDelegate {
     }
 
     func processTerminated(source: TerminalView, exitCode: Int32?) {
-        DispatchQueue.main.async { self.onExit?() }
+        DispatchQueue.main.async {
+            self.directoryTimer?.invalidate()
+            self.onExit?()
+        }
     }
 }
