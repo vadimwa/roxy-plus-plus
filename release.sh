@@ -27,6 +27,10 @@ fail() { echo "✗ $*"; exit 1; }
 # ---------- Checks ----------
 command -v gh >/dev/null || fail "GitHub CLI missing. Install it with: brew install gh"
 gh auth status >/dev/null 2>&1 || fail "Not logged in to GitHub. Run: gh auth login"
+# Always publish as the repo owner, whichever gh account is active (GH_USER overrides).
+GH_TOKEN="$(gh auth token -u "${GH_USER:-vadimwa}" 2>/dev/null)" \
+  || fail "GitHub account ${GH_USER:-vadimwa} isn't signed in. Run: gh auth login"
+export GH_TOKEN
 [ -f "${CASK}" ] || fail "Can't find the tap's cask file at ${CASK}"
 git diff --quiet && git diff --cached --quiet || fail "You have uncommitted changes in $(pwd). Commit them first."
 git -C "${TAP}" diff --quiet || fail "You have uncommitted changes in ${TAP}. Commit or discard them first."
