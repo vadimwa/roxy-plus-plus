@@ -17,7 +17,17 @@ enum Prefs {
             "markdownOpenMode": "rendered",
             "showExplorer": true,
             "showHiddenFiles": false,
+            "showSQLNavigator": true,
         ])
+    }
+
+    /// Database navigator on the left of SQL tabs.
+    static var showSQLNavigator: Bool {
+        get { d.bool(forKey: "showSQLNavigator") }
+        set {
+            d.set(newValue, forKey: "showSQLNavigator")
+            NotificationCenter.default.post(name: Notification.Name("MacPadSQLNavigatorToggled"), object: nil)
+        }
     }
 
     static var fontSize: CGFloat {

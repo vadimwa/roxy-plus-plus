@@ -267,8 +267,21 @@ actor PGConnection {
 
     // MARK: Queries
 
+    // One query at a time per session; later callers wait their turn.
+    private var busy = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    private func acquire() async {
+        if !busy { busy = true; return }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+    private func release() {
+        if waiters.isEmpty { busy = false } else { waiters.removeFirst().resume() }
+    }
+
     /// Runs a query string (may hold several statements) with the simple query protocol.
     func run(_ sql: String) async throws -> PGRunOutput {
+        await acquire()
+        defer { release() }
         guard isOpen else { throw PGClientError("Not connected.") }
         var w = PGWriter(); w.cstring(sql)
         try await send(PGWriter.message(type: "Q", body: w.bytes))

@@ -3,7 +3,7 @@ import AppKit
 /// Wraps a SQL tab's editor: a bar on top (connection + run buttons), results below.
 /// Each tab has its own database session, opened on the first run.
 @MainActor
-final class SQLConsoleView: NSView {
+final class SQLConsoleView: NSView, NSSplitViewDelegate {
     private weak var editor: EditorView?
     private let bar = NSStackView()
     private let connectionPopup = NSPopUpButton()
@@ -14,8 +14,11 @@ final class SQLConsoleView: NSView {
     private let statusDot = NSTextField(labelWithString: "●")
     private let statusLabel = NSTextField(labelWithString: "")
     private let split = NSSplitView()
+    private let outerSplit = NSSplitView()
     private let editorHost = NSView()
+    private let navigatorButton = NSButton()
     let results = SQLResultsView(frame: NSRect(x: 0, y: 0, width: 800, height: 300))
+    let navigator = SQLNavigatorView(frame: NSRect(x: 0, y: 0, width: 260, height: 500))
 
     private var connection: PGConnection?
     private var connectedID: UUID?
@@ -31,6 +34,7 @@ final class SQLConsoleView: NSView {
             guard oldValue != connectionID else { return }
             if connectedID != nil && connectedID != connectionID { disconnect() }
             if let connectionID { DBConnectionStore.lastUsedID = connectionID }
+            navigator.connectionID = connectionID
             reloadConnections()
             onConnectionChange?()
         }
@@ -44,8 +48,13 @@ final class SQLConsoleView: NSView {
         buildUI()
         reloadConnections()
         updateStatus()
+        navigator.connectionID = connectionID
+        navigator.onInsert = { [weak self] text in self?.insertAtCaret(text) }
+        navigator.onPreview = { [weak self] sql, title, database in self?.runPreview(sql, title: title, database: database) }
         NotificationCenter.default.addObserver(self, selector: #selector(connectionsChanged),
                                                name: .dbConnectionsChanged, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(navigatorPreferenceChanged),
+                                               name: Notification.Name("MacPadSQLNavigatorToggled"), object: nil)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
@@ -76,6 +85,9 @@ final class SQLConsoleView: NSView {
         configure(scriptButton, "forward.fill", "Run Script", "Run every statement, one after another (⇧⌘↩)", #selector(runScript(_:)))
         configure(cancelButton, "stop.fill", "Cancel", "Stop the running query (⌘.)", #selector(cancelQuery(_:)))
         configure(disconnectButton, "bolt.horizontal.circle", "Disconnect", "Close this tab's database session", #selector(disconnectAction(_:)))
+        configure(navigatorButton, "sidebar.left", "", "Show or hide the database navigator", #selector(toggleNavigator(_:)))
+        navigatorButton.imagePosition = .imageOnly
+        navigatorButton.isBordered = false
         runButton.contentTintColor = .systemGreen
         cancelButton.contentTintColor = .systemRed
 
@@ -96,7 +108,7 @@ final class SQLConsoleView: NSView {
 
         let spacer = NSView()
         spacer.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
-        for v in [icon, connectionPopup, runButton, scriptButton, cancelButton, spacer, statusDot, statusLabel, disconnectButton] as [NSView] {
+        for v in [navigatorButton, icon, connectionPopup, runButton, scriptButton, cancelButton, spacer, statusDot, statusLabel, disconnectButton] as [NSView] {
             bar.addArrangedSubview(v)
         }
         bar.orientation = .horizontal
@@ -113,7 +125,15 @@ final class SQLConsoleView: NSView {
         barBox.addSubview(bar)
         addSubview(barBox)
 
-        split.frame = NSRect(x: 0, y: 0, width: bounds.width, height: bounds.height - barHeight)
+        let body = NSRect(x: 0, y: 0, width: bounds.width, height: bounds.height - barHeight)
+        outerSplit.frame = body
+        outerSplit.autoresizingMask = [.width, .height]
+        outerSplit.isVertical = true
+        outerSplit.dividerStyle = .thin
+        outerSplit.delegate = self
+        let navWidth: CGFloat = 260
+        navigator.frame = NSRect(x: 0, y: 0, width: navWidth, height: body.height)
+        split.frame = NSRect(x: navWidth + 1, y: 0, width: max(100, body.width - navWidth - 1), height: body.height)
         split.autoresizingMask = [.width, .height]
         split.isVertical = false
         split.dividerStyle = .thin
@@ -121,10 +141,63 @@ final class SQLConsoleView: NSView {
         results.frame = NSRect(x: 0, y: 0, width: bounds.width, height: split.bounds.height * 0.4)
         split.addSubview(editorHost)
         split.addSubview(results)
-        addSubview(split)
+        outerSplit.addSubview(navigator)
+        outerSplit.addSubview(split)
+        addSubview(outerSplit)
+        outerSplit.adjustSubviews()
+        outerSplit.setPosition(navWidth, ofDividerAt: 0)
+        applyNavigatorVisibility()
         split.adjustSubviews()
         split.setPosition(floor(split.bounds.height * 0.6), ofDividerAt: 0)
         split.setHoldingPriority(NSLayoutConstraint.Priority(260), forSubviewAt: 0)
+    }
+
+    // MARK: Navigator
+
+    /// The navigator keeps its width when the window resizes; the editor takes the rest.
+    func splitView(_ splitView: NSSplitView, shouldAdjustSizeOfSubview view: NSView) -> Bool {
+        splitView !== outerSplit || view !== navigator
+    }
+
+    func splitView(_ splitView: NSSplitView, constrainMinCoordinate proposedMinimumPosition: CGFloat, ofSubviewAt dividerIndex: Int) -> CGFloat {
+        splitView === outerSplit ? 150 : proposedMinimumPosition
+    }
+
+    func splitView(_ splitView: NSSplitView, constrainMaxCoordinate proposedMaximumPosition: CGFloat, ofSubviewAt dividerIndex: Int) -> CGFloat {
+        splitView === outerSplit ? min(proposedMaximumPosition, splitView.bounds.width - 250) : proposedMaximumPosition
+    }
+
+    @objc private func toggleNavigator(_ sender: Any?) {
+        Prefs.showSQLNavigator.toggle()
+    }
+
+    @objc private func navigatorPreferenceChanged() { applyNavigatorVisibility() }
+
+    private func applyNavigatorVisibility() {
+        let show = Prefs.showSQLNavigator
+        guard navigator.isHidden == show else {
+            navigatorButton.contentTintColor = show ? .controlAccentColor : .secondaryLabelColor
+            return
+        }
+        navigator.isHidden = !show
+        outerSplit.adjustSubviews()
+        if show {
+            outerSplit.setPosition(260, ofDividerAt: 0)
+            if connection != nil { navigator.consoleDidConnect() }
+        }
+        navigatorButton.contentTintColor = show ? .controlAccentColor : .secondaryLabelColor
+    }
+
+    private func insertAtCaret(_ text: String) {
+        guard let tv = editor?.textView else { return }
+        let sel = tv.selectedRange()
+        tv.replace(sel, with: text, select: [NSRange(location: sel.location + (text as NSString).length, length: 0)])
+        window?.makeFirstResponder(tv)
+    }
+
+    /// Runs a query from the navigator (e.g. first 200 rows) without touching the script.
+    func runPreview(_ sql: String, title: String, database: String) {
+        execute([(range: nil, sql: sql)], database: database)
     }
 
     private func reloadConnections() {
@@ -212,10 +285,10 @@ final class SQLConsoleView: NSView {
         let ns = tv.string as NSString
         let sel = tv.selectedRange()
         if sel.length > 0 {
-            execute([sel], in: ns)
+            execute([(range: sel, sql: ns.substring(with: sel))])
         } else if let st = SQLSplitter.statement(at: sel.location, in: ns) {
             tv.showFindIndicator(for: st.range)
-            execute([st.range], in: ns)
+            execute([(range: st.range, sql: ns.substring(with: st.range))])
         } else {
             NSSound.beep()
         }
@@ -228,7 +301,7 @@ final class SQLConsoleView: NSView {
         let scope = sel.length > 0 ? sel : NSRange(location: 0, length: ns.length)
         let ranges = SQLSplitter.statements(in: ns, range: scope).map { $0.range }
         guard !ranges.isEmpty else { NSSound.beep(); return }
-        execute(ranges, in: ns)
+        execute(ranges.map { (range: $0, sql: ns.substring(with: $0)) })
     }
 
     @objc func cancelQuery(_ sender: Any?) {
@@ -250,12 +323,14 @@ final class SQLConsoleView: NSView {
         connectedID = nil
         connectedConfig = nil
         transactionStatus = 0x49
+        navigator.shutdown()
         updateStatus()
     }
 
-    private func execute(_ ranges: [NSRange], in text: NSString) {
+    /// Runs statements in order. `range` (where it sits in the editor) is nil for navigator queries;
+    /// `database` runs them through the navigator's session for another database.
+    private func execute(_ statements: [(range: NSRange?, sql: String)], database: String? = nil) {
         guard !isRunning else { NSSound.beep(); return }
-        let statements = ranges.map { (range: $0, sql: text.substring(with: $0)) }
         isRunning = true
         runStarted = Date()
         updateStatus()
@@ -263,7 +338,7 @@ final class SQLConsoleView: NSView {
             MainActor.assumeIsolated { self?.updateStatus() }
         }
         runTask = Task { [weak self] in
-            await self?.perform(statements)
+            await self?.perform(statements, database: database)
             guard let self else { return }
             self.runTimer?.invalidate()
             self.runTimer = nil
@@ -272,8 +347,22 @@ final class SQLConsoleView: NSView {
         }
     }
 
-    private func perform(_ statements: [(range: NSRange, sql: String)]) async {
-        guard let conn = await ensureConnected() else { return }
+    private func perform(_ statements: [(range: NSRange?, sql: String)], database: String?) async {
+        let usesTab = database == nil || database == DBConnectionStore.connection(connectionID)?.database
+        let conn: PGConnection
+        if usesTab {
+            guard let c = await ensureConnected() else { return }
+            conn = c
+        } else {
+            do {
+                conn = try await navigator.session(for: database!)
+            } catch {
+                if error.localizedDescription != DBConnectionStore.cancelledMessage {
+                    results.show(grids: [], log: [.init(text: error.localizedDescription, kind: .error)])
+                }
+                return
+            }
+        }
         var log: [SQLResultsView.LogLine] = []
         var grids: [SQLResultsView.Grid] = []
         let scriptStart = Date()
@@ -283,7 +372,7 @@ final class SQLConsoleView: NSView {
             do {
                 let out = try await conn.run(st.sql)
                 let ms = Date().timeIntervalSince(t0) * 1000
-                transactionStatus = await conn.transactionStatus
+                if usesTab { transactionStatus = await conn.transactionStatus }
                 for r in out.results {
                     if r.hasRows {
                         grids.append(.init(title: "Result \(grids.count + 1)", result: r, sql: st.sql, milliseconds: ms))
@@ -293,15 +382,17 @@ final class SQLConsoleView: NSView {
                 for n in out.notices { log.append(.init(text: label + n, kind: .notice)) }
                 if let e = out.error {
                     log.append(.init(text: label + (e.errorDescription ?? e.message), kind: .error))
-                    showError(e, statement: st)
+                    if let range = st.range { showError(e, range: range, sql: st.sql) }
                     break
                 }
             } catch {
                 log.append(.init(text: label + error.localizedDescription, kind: .error))
                 log.append(.init(text: "The connection was closed. Run again to reconnect.", kind: .notice))
                 await conn.close()
-                connection = nil
-                connectedID = nil
+                if usesTab {
+                    connection = nil
+                    connectedID = nil
+                }
                 break
             }
             if Task.isCancelled { break }
@@ -313,7 +404,8 @@ final class SQLConsoleView: NSView {
     }
 
     /// Selects the spot the server complained about.
-    private func showError(_ e: PGServerError, statement: (range: NSRange, sql: String)) {
+    private func showError(_ e: PGServerError, range statementRange: NSRange, sql statementSQL: String) {
+        let statement = (range: statementRange, sql: statementSQL)
         guard let tv = editor?.textView else { return }
         let ns = tv.string as NSString
         guard NSMaxRange(statement.range) <= ns.length, ns.substring(with: statement.range) == statement.sql else { return }
@@ -354,36 +446,22 @@ final class SQLConsoleView: NSView {
         connection = nil
         connectedID = nil
 
-        // No saved password: servers that trust local users need none; otherwise we ask after the first try.
-        var password = DBConnectionStore.password(for: info.id)
-        if password == nil && !info.savePassword {
-            password = DBConnectionStore.askPassword(for: info)
-            if password == nil { return nil }
-        }
-        for attempt in 0..<2 {
-            let conn = PGConnection(config: DBConnectionStore.config(for: info, password: password ?? ""))
-            do {
-                try await conn.open()
-                connection = conn
-                connectedID = info.id
-                connectedConfig = info
-                serverVersion = await conn.serverVersion
-                transactionStatus = await conn.transactionStatus
-                return conn
-            } catch {
-                let message = error.localizedDescription
-                if attempt == 0, message.hasPrefix("Login failed"),
-                   let pw = DBConnectionStore.askPassword(for: info, message: (password ?? "").isEmpty
-                        ? "The server needs a password for \(info.summary)."
-                        : message + "\n\nTry the password again:") {
-                    password = pw
-                    continue
-                }
+        do {
+            let conn = try await DBConnectionStore.open(info)
+            connection = conn
+            connectedID = info.id
+            connectedConfig = info
+            serverVersion = await conn.serverVersion
+            transactionStatus = await conn.transactionStatus
+            navigator.consoleDidConnect()
+            return conn
+        } catch {
+            let message = error.localizedDescription
+            if message != DBConnectionStore.cancelledMessage {
                 results.show(grids: [], log: [.init(text: message, kind: .error)])
-                return nil
             }
+            return nil
         }
-        return nil
     }
 }
 

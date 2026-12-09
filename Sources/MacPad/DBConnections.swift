@@ -94,6 +94,39 @@ enum DBConnectionStore {
 
     static func forgetSessionPassword(_ id: UUID) { sessionPasswords[id] = nil }
 
+    static let cancelledMessage = "Cancelled."
+
+    /// Opens a session for a saved connection (optionally another database on the same server),
+    /// asking for the password when none is saved or the saved one is rejected.
+    static func open(_ info: DBConnection, database: String? = nil) async throws -> PGConnection {
+        // No saved password: servers that trust local users need none; otherwise we ask after the first try.
+        var password = password(for: info.id)
+        if password == nil && !info.savePassword {
+            guard let pw = askPassword(for: info) else { throw PGClientError(cancelledMessage) }
+            password = pw
+        }
+        for attempt in 0..<2 {
+            var config = config(for: info, password: password ?? "")
+            if let database { config.database = database }
+            let conn = PGConnection(config: config)
+            do {
+                try await conn.open()
+                return conn
+            } catch {
+                let message = error.localizedDescription
+                if attempt == 0, message.hasPrefix("Login failed") {
+                    guard let pw = askPassword(for: info, message: (password ?? "").isEmpty
+                        ? "The server needs a password for \(info.summary)."
+                        : message + "\n\nTry the password again:") else { throw PGClientError(cancelledMessage) }
+                    password = pw
+                    continue
+                }
+                throw error
+            }
+        }
+        throw PGClientError("Login failed.")
+    }
+
     static func config(for c: DBConnection, password: String) -> PGConfig {
         PGConfig(host: c.host, port: c.port, database: c.database, user: c.user, password: password, sslMode: c.sslMode)
     }

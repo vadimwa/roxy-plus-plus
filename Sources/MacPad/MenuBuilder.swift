@@ -210,6 +210,7 @@ enum MenuBuilder {
         let db = submenu("Database")
         add(db, "New SQL Tab", #selector(MainWindowController.newSQLTab(_:)), "n", [.command, .control])
         add(db, "Connections…", #selector(MainWindowController.showDatabaseConnections(_:)))
+        add(db, "Show Navigator", #selector(MainWindowController.toggleSQLNavigator(_:)), "b", [.command, .control])
         db.addItem(.separator())
         add(db, "Run Statement", #selector(MainWindowController.runSQLStatement(_:)), "\r")
         add(db, "Run Script", #selector(MainWindowController.runSQLScript(_:)), "\r", [.command, .shift])

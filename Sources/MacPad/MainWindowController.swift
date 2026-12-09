@@ -1095,6 +1095,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     @objc func runSQLScript(_ sender: Any?) { current?.editor.sqlConsole?.runScript(sender) }
     @objc func cancelSQLQuery(_ sender: Any?) { current?.editor.sqlConsole?.cancelQuery(sender) }
     @objc func disconnectSQL(_ sender: Any?) { current?.editor.sqlConsole?.disconnect() }
+    @objc func toggleSQLNavigator(_ sender: Any?) { Prefs.showSQLNavigator.toggle() }
 
     // MARK: - Markdown
 
@@ -1275,6 +1276,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             return current?.editor.sqlConsole.map { !$0.isRunning } ?? false
         case #selector(cancelSQLQuery(_:)):
             return current?.editor.sqlConsole?.isRunning ?? false
+        case #selector(toggleSQLNavigator(_:)):
+            item.state = Prefs.showSQLNavigator ? .on : .off
         case #selector(disconnectSQL(_:)):
             return current?.editor.sqlConsole != nil
         case #selector(toggleMarkdownPreview(_:)):
