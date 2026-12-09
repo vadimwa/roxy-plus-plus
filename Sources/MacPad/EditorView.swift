@@ -56,6 +56,8 @@ final class EditorView: NSView, NSTextViewDelegate {
     var onTextChange: (() -> Void)?
     var onSelectionChange: (() -> Void)?
     var onViewModeChange: (() -> Void)?
+    /// A SQL tab picked another connection.
+    var onSQLConnectionChange: (() -> Void)?
 
     var language: Language {
         didSet { applyLanguage() }
@@ -420,6 +422,7 @@ final class EditorView: NSView, NSTextViewDelegate {
             let console = SQLConsoleView(frame: bounds, editor: self,
                                          connectionID: pendingSQLConnectionID ?? DBConnectionStore.lastUsedID ?? DBConnectionStore.all.first?.id)
             console.autoresizingMask = [.width, .height]
+            console.onConnectionChange = { [weak self] in self?.onSQLConnectionChange?() }
             let hadFocus = window?.firstResponder === textView
             console.embed(scrollView)
             addSubview(console)

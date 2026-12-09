@@ -44,7 +44,9 @@ It was written in a Claude (Cowork) cloud session **without access to a Swift co
   respects quotes/comments/$$). `DBConnections.swift` — saved connections (Application Support/MacPad/connections.json,
   passwords in Keychain) + Settings window (⌘,). `SQLConsoleView.swift` — wraps a SQL tab's editor: connection bar, results grid/output;
   one session per tab. EditorView installs it when language == sql. `SQLNavigatorView.swift` — DBeaver-style tree (databases ▸ schemas ▸ tables ▸ columns/indexes, sizes)
-  on the left of SQL tabs; lazy pg_catalog queries over its own sessions (one per database); toggled by Prefs.showSQLNavigator. Session stores the tab's `sqlConnection`.
+  on the left of SQL tabs; lazy pg_catalog queries over its own sessions (one per database); toggled by Prefs.showSQLNavigator.
+  `SQLScripts.swift` — New SQL Script creates Application Support/MacPad/Scripts/Script-N.sql (autosaved, never asks;
+  empty ones deleted on close); recent SQL files + their connection in UserDefaults `recentSQLScripts` (Database ▸ Recent SQL Scripts). Session stores the tab's `sqlConnection`.
 - Testing the DB code: a throwaway server works (`initdb` + `pg_ctl`, PostgreSQL 18 is installed via Homebrew).
 
 ## Known risk areas to check after it compiles

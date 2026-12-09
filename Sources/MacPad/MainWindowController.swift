@@ -292,6 +292,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             self.refreshStatus()
         }
         doc.editor.textView.onOpenFiles = { [weak self] urls in self?.open(urls: urls) }
+        doc.editor.onSQLConnectionChange = { [weak doc] in
+            guard let doc, let url = doc.url else { return }
+            SQLScripts.setConnection(doc.editor.sqlConnectionID, for: url)
+        }
         doc.editor.onViewModeChange = { [weak self, weak doc] in
             guard let self, let doc, doc === self.current else { return }
             self.refreshStatus()
@@ -299,7 +303,35 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         doc.editor.previewBaseURL = doc.url?.deletingLastPathComponent()
     }
 
+    private var autosaveWork: [UUID: DispatchWorkItem] = [:]
+
+    /// Scripts in the Scripts folder save themselves a moment after each change.
+    private func scheduleScriptAutosave(_ doc: Document) {
+        autosaveWork[doc.id]?.cancel()
+        let work = DispatchWorkItem { [weak self, weak doc] in
+            guard let self, let doc else { return }
+            self.autosaveWork[doc.id] = nil
+            self.saveScriptNow(doc)
+        }
+        autosaveWork[doc.id] = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0, execute: work)
+    }
+
+    private func saveScriptNow(_ doc: Document) {
+        autosaveWork[doc.id]?.cancel()
+        autosaveWork[doc.id] = nil
+        guard doc.isDirty, let url = doc.url, SQLScripts.isScript(url) else { return }
+        do {
+            try doc.write(to: url)
+            refreshTabs()
+            if doc === current { refreshTitle() }
+        } catch {
+            NSLog("%@", "roxy++: autosave of \(url.lastPathComponent) failed: \(error.localizedDescription)")
+        }
+    }
+
     private func documentDidChange(_ doc: Document) {
+        if SQLScripts.isScript(doc.url) { scheduleScriptAutosave(doc) }
         doc.changeCount += 1
         if !doc.isDirty {
             doc.isDirty = true
@@ -430,6 +462,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
                     docs.removeAll()
                     currentIndex = -1
                 }
+                if doc.editor.language.id == "sql" {
+                    if let id = SQLScripts.connection(for: url) { doc.editor.sqlConnectionID = id }
+                    SQLScripts.noteUsed(url, connection: doc.editor.sqlConnectionID)
+                }
                 attach(doc)
                 applyMarkdownOpenMode(doc)
                 docs.append(doc)
@@ -460,6 +496,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         guard write(doc, to: url) else { return false }
         if wasPlain { doc.editor.language = Language.detect(url: url, text: doc.text) }
         RecentFiles.add(url)
+        if doc.editor.language.id == "sql" { SQLScripts.noteUsed(url, connection: doc.editor.sqlConnectionID) }
         refreshAll()
         explorer.refresh()
         explorer.highlight(url)
@@ -490,6 +527,20 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     /// Closes a tab, asking to save if needed. Returns false if the user cancelled.
     @discardableResult
     func close(_ doc: Document) -> Bool {
+        var discardedScript = false
+        if let url = doc.url, SQLScripts.isScript(url) {
+            if doc.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                // Empty script: don't keep the file around.
+                autosaveWork[doc.id]?.cancel()
+                autosaveWork[doc.id] = nil
+                try? FileManager.default.removeItem(at: url)
+                SQLScripts.forget(url)
+                doc.isDirty = false
+                discardedScript = true
+            } else {
+                saveScriptNow(doc)
+            }
+        }
         if doc.isDirty {
             if let i = docs.firstIndex(where: { $0 === doc }) { select(index: i) }
             let alert = NSAlert()
@@ -517,7 +568,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             guard alert.runModal() == .alertFirstButtonReturn else { return false }
         }
         guard let idx = docs.firstIndex(where: { $0 === doc }) else { return false }
-        if let url = doc.url { closedFiles.append(url) }
+        if let url = doc.url, !discardedScript { closedFiles.append(url) }
         doc.contentView.removeFromSuperview()
         doc.editor.shutdown()
         doc.terminal?.onExit = nil
@@ -597,6 +648,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     // MARK: - Session
 
     func saveSession() {
+        // Scripts save themselves; write any pending edits now (e.g. on quit).
+        for doc in docs where doc.isDirty && SQLScripts.isScript(doc.url) { saveScriptNow(doc) }
         // Terminal tabs aren't restored after a restart
         let saved = docs.filter { !$0.isTerminal }
         let selected = current.flatMap { cur in saved.firstIndex(where: { $0 === cur }) } ?? 0
@@ -1073,9 +1126,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     // MARK: - Database
 
-    /// Database ▸ New SQL Tab: an untitled SQL tab using the last connection.
+    /// Database ▸ New SQL Script: a new Script-N.sql in the Scripts folder, using the last connection.
     @objc func newSQLTab(_ sender: Any?) {
-        let doc = Document(url: nil, untitledIndex: nextUntitledIndex(), text: "", language: Language.byID("sql"))
+        let url = SQLScripts.createScript()
+        let doc = Document(url: url, untitledIndex: 0, text: "", language: Language.byID("sql"))
+        doc.fileModificationDate = FileIO.modificationDate(url)
+        SQLScripts.noteUsed(url, connection: doc.editor.sqlConnectionID)
         attach(doc)
         if let i = docs.firstIndex(where: { $0 === current }) {
             docs.insert(doc, at: i + 1)
@@ -1090,6 +1146,17 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     @objc func showDatabaseConnections(_ sender: Any?) {
         ConnectionsWindowController.shared.show(selecting: current?.editor.sqlConnectionID)
     }
+
+    @objc func openRecentScript(_ sender: NSMenuItem) {
+        guard let path = sender.representedObject as? String else { return }
+        open(urls: [URL(fileURLWithPath: path)])
+    }
+
+    @objc func showScriptsFolder(_ sender: Any?) {
+        setExplorerRoot(SQLScripts.folder)
+    }
+
+    @objc func clearRecentScripts(_ sender: Any?) { SQLScripts.clear() }
 
     @objc func runSQLStatement(_ sender: Any?) { current?.editor.sqlConsole?.runStatement(sender) }
     @objc func runSQLScript(_ sender: Any?) { current?.editor.sqlConsole?.runScript(sender) }
@@ -1335,6 +1402,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
+        if menu.title == "Recent SQL Scripts" {
+            buildRecentScriptsMenu(menu)
+            return
+        }
         let paths = RecentFiles.paths
         for path in paths {
             let item = NSMenuItem(title: (path as NSString).abbreviatingWithTildeInPath,
@@ -1347,6 +1418,42 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         let clear = NSMenuItem(title: "Clear Menu", action: #selector(clearRecent(_:)), keyEquivalent: "")
         clear.target = self
         clear.isEnabled = !paths.isEmpty
+        menu.addItem(clear)
+    }
+
+    private func buildRecentScriptsMenu(_ menu: NSMenu) {
+        let entries = SQLScripts.recent.prefix(20)
+        let ago = RelativeDateTimeFormatter()
+        ago.unitsStyle = .short
+        for e in entries {
+            let url = URL(fileURLWithPath: e.path)
+            let item = NSMenuItem(title: url.lastPathComponent, action: #selector(openRecentScript(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = e.path
+            let detail = [DBConnectionStore.connection(e.connection)?.name, ago.localizedString(for: e.lastUsed, relativeTo: Date())]
+                .compactMap { $0 }.joined(separator: " · ")
+            let title = NSMutableAttributedString(string: url.lastPathComponent, attributes: [.font: NSFont.menuFont(ofSize: 0)])
+            title.append(NSAttributedString(string: "   " + detail, attributes: [
+                .font: NSFont.menuFont(ofSize: NSFont.smallSystemFontSize),
+                .foregroundColor: NSColor.secondaryLabelColor,
+            ]))
+            item.attributedTitle = title
+            item.toolTip = (e.path as NSString).abbreviatingWithTildeInPath
+            item.image = NSImage(systemSymbolName: SQLScripts.isScript(url) ? "doc.text" : "doc", accessibilityDescription: nil)
+            menu.addItem(item)
+        }
+        if entries.isEmpty {
+            let none = NSMenuItem(title: "No Recent Scripts", action: nil, keyEquivalent: "")
+            none.isEnabled = false
+            menu.addItem(none)
+        }
+        menu.addItem(.separator())
+        let folder = NSMenuItem(title: "Show Scripts Folder", action: #selector(showScriptsFolder(_:)), keyEquivalent: "")
+        folder.target = self
+        menu.addItem(folder)
+        let clear = NSMenuItem(title: "Clear Menu", action: #selector(clearRecentScripts(_:)), keyEquivalent: "")
+        clear.target = self
+        clear.isEnabled = !entries.isEmpty
         menu.addItem(clear)
     }
 }

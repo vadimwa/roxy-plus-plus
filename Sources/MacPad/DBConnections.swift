@@ -290,7 +290,7 @@ final class ConnectionsWindowController: NSWindowController, NSTableViewDataSour
         statusLabel.maximumNumberOfLines = 4
         statusLabel.preferredMaxLayoutWidth = 380
 
-        let hint = NSTextField(wrappingLabelWithString: "Open a SQL tab with Database ▸ New SQL Tab, pick this connection in the bar at the top, and press ⌘↩ to run the statement under the cursor.")
+        let hint = NSTextField(wrappingLabelWithString: "Open a script with Database ▸ New SQL Script (⌃⌘N), pick this connection in the bar at the top, and press ⌘↩ to run the statement under the cursor.")
         hint.textColor = .tertiaryLabelColor
         hint.font = .systemFont(ofSize: 11)
         hint.preferredMaxLayoutWidth = 400
