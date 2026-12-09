@@ -11,6 +11,7 @@ struct SessionTab: Codable {
     var language: String
     var selection: Int
     var modificationDate: Date?
+    var sqlConnection: UUID?
 }
 
 struct SessionData: Codable {
@@ -73,7 +74,8 @@ final class SessionStore {
                 lineEnding: doc.lineEnding,
                 language: doc.editor.language.id,
                 selection: doc.editor.textView.selectedRange().location,
-                modificationDate: doc.fileModificationDate))
+                modificationDate: doc.fileModificationDate,
+                sqlConnection: doc.editor.sqlConnectionID))
         }
 
         if let files = try? fm.contentsOfDirectory(atPath: backupDirectory.path) {

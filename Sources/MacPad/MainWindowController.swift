@@ -519,6 +519,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         guard let idx = docs.firstIndex(where: { $0 === doc }) else { return false }
         if let url = doc.url { closedFiles.append(url) }
         doc.contentView.removeFromSuperview()
+        doc.editor.shutdown()
         doc.terminal?.onExit = nil
         doc.terminal?.terminate()
         docs.remove(at: idx)
@@ -626,6 +627,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             doc.isDirty = dirty
             doc.fileModificationDate = dirty ? tab.modificationDate : (url.flatMap { FileIO.modificationDate($0) })
             doc.pendingSelection = tab.selection
+            if let id = tab.sqlConnection { doc.editor.sqlConnectionID = id }
             if dirty { doc.backedUpChangeCount = doc.changeCount }
             attach(doc)
             applyMarkdownOpenMode(doc)
@@ -1069,6 +1071,31 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         DispatchQueue.main.async { [weak self] in self?.refreshStatus() }
     }
 
+    // MARK: - Database
+
+    /// Database ▸ New SQL Tab: an untitled SQL tab using the last connection.
+    @objc func newSQLTab(_ sender: Any?) {
+        let doc = Document(url: nil, untitledIndex: nextUntitledIndex(), text: "", language: Language.byID("sql"))
+        attach(doc)
+        if let i = docs.firstIndex(where: { $0 === current }) {
+            docs.insert(doc, at: i + 1)
+            select(index: i + 1)
+        } else {
+            docs.append(doc)
+            select(index: docs.count - 1)
+        }
+        if DBConnectionStore.all.isEmpty { ConnectionsWindowController.shared.show() }
+    }
+
+    @objc func showDatabaseConnections(_ sender: Any?) {
+        ConnectionsWindowController.shared.show(selecting: current?.editor.sqlConnectionID)
+    }
+
+    @objc func runSQLStatement(_ sender: Any?) { current?.editor.sqlConsole?.runStatement(sender) }
+    @objc func runSQLScript(_ sender: Any?) { current?.editor.sqlConsole?.runScript(sender) }
+    @objc func cancelSQLQuery(_ sender: Any?) { current?.editor.sqlConsole?.cancelQuery(sender) }
+    @objc func disconnectSQL(_ sender: Any?) { current?.editor.sqlConsole?.disconnect() }
+
     // MARK: - Markdown
 
     private func applyMarkdownOpenMode(_ doc: Document) {
@@ -1244,6 +1271,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             return current?.url != nil
         case #selector(reopenClosedTab(_:)):
             return !closedFiles.isEmpty
+        case #selector(runSQLStatement(_:)), #selector(runSQLScript(_:)):
+            return current?.editor.sqlConsole.map { !$0.isRunning } ?? false
+        case #selector(cancelSQLQuery(_:)):
+            return current?.editor.sqlConsole?.isRunning ?? false
+        case #selector(disconnectSQL(_:)):
+            return current?.editor.sqlConsole != nil
         case #selector(toggleMarkdownPreview(_:)):
             item.state = current?.editor.isPreviewVisible == true ? .on : .off
         case #selector(setMarkdownViewMode(_:)):

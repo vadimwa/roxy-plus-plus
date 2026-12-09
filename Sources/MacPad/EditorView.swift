@@ -15,6 +15,19 @@ final class EditorView: NSView, NSTextViewDelegate {
     private var csvTable: CSVTableView?
     private var isApplyingTableEdit = false
 
+    /// SQL tabs: connection bar + results around the editor.
+    private(set) var sqlConsole: SQLConsoleView?
+    private var pendingSQLConnectionID: UUID?
+
+    /// The database connection a SQL tab runs against (kept even if the language changes back and forth).
+    var sqlConnectionID: UUID? {
+        get { sqlConsole?.connectionID ?? pendingSQLConnectionID }
+        set {
+            pendingSQLConnectionID = newValue
+            sqlConsole?.connectionID = newValue
+        }
+    }
+
     /// CSV / TSV files show a table instead of a Markdown preview.
     var isCSV: Bool { language.id == "csv" || language.id == "tsv" }
 
@@ -208,7 +221,7 @@ final class EditorView: NSView, NSTextViewDelegate {
     }
 
     func setViewMode(_ mode: ViewMode) {
-        guard mode != viewMode else { return }
+        guard mode != viewMode, sqlConsole == nil || mode == .source else { return }
         csvTable?.commitEditing()
         if viewMode == .rendered, let preview {
             // Pull in the last edits before leaving the rendered editor.
@@ -288,6 +301,7 @@ final class EditorView: NSView, NSTextViewDelegate {
             p.update(markdown: renderSource(), reload: true)
         }
         updateMinSize()
+        if mode == .source { updateSQLConsole() }
         if hadFocus { focus() }
         onViewModeChange?()
     }
@@ -388,6 +402,7 @@ final class EditorView: NSView, NSTextViewDelegate {
     private func applyLanguage() {
         // A table / preview built for another language no longer fits.
         if viewMode != .source, (csvTable != nil) != isCSV { setViewMode(.source) }
+        updateSQLConsole()
         if let csvTable {
             csvTable.delimiter = language.id == "tsv" ? 0x09 : CSVDocument.sniffDelimiter(textView.string as NSString)
             csvTable.update(text: textView.string)
@@ -397,6 +412,36 @@ final class EditorView: NSView, NSTextViewDelegate {
         textView.blockComment = language.blockComment
         textView.indentAfterColon = language.indentAfterColon
         scheduleHighlight(delay: 0)
+    }
+
+    private func updateSQLConsole() {
+        let wantsSQL = language.id == "sql"
+        if wantsSQL, sqlConsole == nil, viewMode == .source {
+            let console = SQLConsoleView(frame: bounds, editor: self,
+                                         connectionID: pendingSQLConnectionID ?? DBConnectionStore.lastUsedID ?? DBConnectionStore.all.first?.id)
+            console.autoresizingMask = [.width, .height]
+            let hadFocus = window?.firstResponder === textView
+            console.embed(scrollView)
+            addSubview(console)
+            sqlConsole = console
+            if hadFocus { window?.makeFirstResponder(textView) }
+        } else if !wantsSQL, let console = sqlConsole {
+            pendingSQLConnectionID = console.connectionID
+            console.disconnect()
+            let hadFocus = window?.firstResponder === textView
+            scrollView.removeFromSuperview()
+            console.removeFromSuperview()
+            sqlConsole = nil
+            scrollView.frame = bounds
+            scrollView.autoresizingMask = [.width, .height]
+            addSubview(scrollView)
+            if hadFocus { window?.makeFirstResponder(textView) }
+        }
+    }
+
+    /// Closes database sessions (tab is closing).
+    func shutdown() {
+        sqlConsole?.disconnect()
     }
 
     // MARK: - Text

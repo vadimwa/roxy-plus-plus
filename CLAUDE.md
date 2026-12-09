@@ -38,6 +38,13 @@ It was written in a Claude (Cowork) cloud session **without access to a Swift co
 - `MarkdownPreviewView.swift` — WKWebView wrapper; content swapped via `macpadSetContent`, edits come back as `{type:'markdown'}` messages.
 - `Search.swift` (SearchEngine, LineIndex, GlobFilter, FileSearcher), `TextTools.swift`, `FileIO.swift` (encodings/line endings),
   `Session.swift` (session.json + backups in ~/Library/Application Support/MacPad), `Prefs.swift` (UserDefaults).
+- `CSVTableView.swift` — CSV/TSV parser (keeps field ranges) + editable table; shown via EditorView `.rendered`/`.split` when language is csv/tsv.
+- Database (PostgreSQL): `Postgres.swift` — own client on Network.framework (simple-query protocol → all values as text;
+  SSLRequest framer below TLS; SCRAM-SHA-256/MD5/cleartext; cancel). `SQLSplitter.swift` — statement splitting (`;` or blank line,
+  respects quotes/comments/$$). `DBConnections.swift` — saved connections (Application Support/MacPad/connections.json,
+  passwords in Keychain) + Settings window (⌘,). `SQLConsoleView.swift` — wraps a SQL tab's editor: connection bar, results grid/output;
+  one session per tab. EditorView installs it when language == sql. Session stores the tab's `sqlConnection`.
+- Testing the DB code: a throwaway server works (`initdb` + `pg_ctl`, PostgreSQL 18 is installed via Homebrew).
 
 ## Known risk areas to check after it compiles
 - `NSRulerView` subclass `required init(coder:)` signature; NSTextView overrides (`setSelectedRanges`, `insertText`, drag methods).

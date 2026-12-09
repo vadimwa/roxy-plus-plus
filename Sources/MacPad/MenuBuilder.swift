@@ -53,6 +53,8 @@ enum MenuBuilder {
         let app = submenu("roxy++")
         std(app, "About roxy++", #selector(NSApplication.orderFrontStandardAboutPanel(_:)))
         app.addItem(.separator())
+        add(app, "Settings…", #selector(MainWindowController.showDatabaseConnections(_:)), ",")
+        app.addItem(.separator())
         let services = sub(app, "Services")
         NSApp.servicesMenu = services
         app.addItem(.separator())
@@ -203,6 +205,17 @@ enum MenuBuilder {
         md.addItem(.separator())
         add(md, "Export as HTML…", #selector(MainWindowController.exportHTML(_:)), "e", [.command, .shift])
         add(md, "Copy as HTML", #selector(MainWindowController.copyAsHTML(_:)), "c", [.command, .shift])
+
+        // Database
+        let db = submenu("Database")
+        add(db, "New SQL Tab", #selector(MainWindowController.newSQLTab(_:)), "n", [.command, .control])
+        add(db, "Connections…", #selector(MainWindowController.showDatabaseConnections(_:)))
+        db.addItem(.separator())
+        add(db, "Run Statement", #selector(MainWindowController.runSQLStatement(_:)), "\r")
+        add(db, "Run Script", #selector(MainWindowController.runSQLScript(_:)), "\r", [.command, .shift])
+        add(db, "Cancel Query", #selector(MainWindowController.cancelSQLQuery(_:)), ".")
+        db.addItem(.separator())
+        add(db, "Disconnect", #selector(MainWindowController.disconnectSQL(_:)))
 
         // View
         let view = submenu("View")
