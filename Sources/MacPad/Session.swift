@@ -12,6 +12,8 @@ struct SessionTab: Codable {
     var selection: Int
     var modificationDate: Date?
     var sqlConnection: UUID?
+    /// Set for terminal tabs: the folder the shell was last in.
+    var terminalDirectory: String?
 }
 
 struct SessionData: Codable {
@@ -51,6 +53,12 @@ final class SessionStore {
         var keep = Set<String>()
 
         for doc in docs {
+            if let terminal = doc.terminal {
+                tabs.append(SessionTab(id: doc.id, path: nil, untitledIndex: 0, dirty: false, hasBackup: false,
+                                       encoding: .utf8, lineEnding: .lf, language: Language.plain.id, selection: 0,
+                                       modificationDate: nil, terminalDirectory: terminal.directory))
+                continue
+            }
             let needsBackup = doc.isDirty || (doc.url == nil && !doc.text.isEmpty)
             if needsBackup {
                 let file = backupURL(doc.id)

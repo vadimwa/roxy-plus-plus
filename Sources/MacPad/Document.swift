@@ -29,8 +29,8 @@ final class Document {
     }
 
     /// A terminal tab starting in `directory` (home folder if nil).
-    init(terminalIn directory: URL?) {
-        self.id = UUID()
+    init(terminalIn directory: URL?, id: UUID = UUID()) {
+        self.id = id
         self.url = nil
         self.untitledIndex = 0
         self.encoding = .utf8

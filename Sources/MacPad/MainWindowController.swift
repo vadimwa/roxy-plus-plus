@@ -405,6 +405,17 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     func newTerminal(in directory: URL?) {
         let doc = Document(terminalIn: directory)
+        configureTerminal(doc)
+        if let i = docs.firstIndex(where: { $0 === current }) {
+            docs.insert(doc, at: i + 1)
+            select(index: i + 1)
+        } else {
+            docs.append(doc)
+            select(index: docs.count - 1)
+        }
+    }
+
+    private func configureTerminal(_ doc: Document) {
         doc.terminal?.onTitleChange = { [weak self, weak doc] in
             guard let self, let doc else { return }
             self.refreshTabs()
@@ -413,13 +424,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         doc.terminal?.onExit = { [weak self, weak doc] in
             guard let self, let doc, self.docs.contains(where: { $0 === doc }) else { return }
             self.close(doc)
-        }
-        if let i = docs.firstIndex(where: { $0 === current }) {
-            docs.insert(doc, at: i + 1)
-            select(index: i + 1)
-        } else {
-            docs.append(doc)
-            select(index: docs.count - 1)
         }
     }
 
@@ -650,15 +654,22 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     func saveSession() {
         // Scripts save themselves; write any pending edits now (e.g. on quit).
         for doc in docs where doc.isDirty && SQLScripts.isScript(doc.url) { saveScriptNow(doc) }
-        // Terminal tabs aren't restored after a restart
-        let saved = docs.filter { !$0.isTerminal }
-        let selected = current.flatMap { cur in saved.firstIndex(where: { $0 === cur }) } ?? 0
-        session.save(docs: saved, selectedIndex: selected)
+        let selected = current.flatMap { cur in docs.firstIndex(where: { $0 === cur }) } ?? 0
+        session.save(docs: docs, selectedIndex: selected)
     }
 
     private func restoreSession() {
         guard let data = session.load() else { return }
         for tab in data.tabs {
+            if let dir = tab.terminalDirectory {
+                // A fresh shell in the folder the terminal was last in.
+                var isDir: ObjCBool = false
+                let exists = FileManager.default.fileExists(atPath: dir, isDirectory: &isDir) && isDir.boolValue
+                let doc = Document(terminalIn: exists ? URL(fileURLWithPath: dir) : nil, id: tab.id)
+                configureTerminal(doc)
+                docs.append(doc)
+                continue
+            }
             let url = tab.path.map { URL(fileURLWithPath: $0) }
             var text: String?
             var encoding = tab.encoding
