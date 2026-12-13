@@ -47,7 +47,7 @@ final class Document {
     var text: String { editor.textView.string }
 
     var displayName: String {
-        if let terminal { return "Terminal — " + terminal.folderName }
+        if let terminal { return (terminal.claudeState == .none ? "Terminal — " : "Claude — ") + terminal.folderName }
         return url?.lastPathComponent ?? "new \(untitledIndex)"
     }
 

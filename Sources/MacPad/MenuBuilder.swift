@@ -234,6 +234,7 @@ enum MenuBuilder {
         view.addItem(.separator())
         add(view, "File Explorer", #selector(MainWindowController.toggleExplorer(_:)), "e", [.command, .control])
         add(view, "Show Hidden Files", #selector(MainWindowController.toggleHiddenFiles(_:)), ".", [.command, .shift])
+        add(view, "Notify When a Terminal Needs Me", #selector(MainWindowController.toggleTerminalNotifications(_:)))
         view.addItem(.separator())
         add(view, "Zoom In", #selector(MainWindowController.zoomIn(_:)), "=")
         add(view, "Zoom Out", #selector(MainWindowController.zoomOut(_:)), "-")

@@ -105,6 +105,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidBecomeActive(_ notification: Notification) {
         controllerStorage?.checkExternalChanges()
+        controllerStorage?.clearAttentionForCurrentTab()
     }
 
     func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool {

@@ -47,6 +47,11 @@ It was written in a Claude (Cowork) cloud session **without access to a Swift co
   on the left of SQL tabs; lazy pg_catalog queries over its own sessions (one per database); toggled by Prefs.showSQLNavigator.
   `SQLScripts.swift` — New SQL Script creates Application Support/MacPad/Scripts/Script-N.sql (autosaved, never asks;
   empty ones deleted on close); recent SQL files + their connection in UserDefaults `recentSQLScripts` (Database ▸ Recent SQL Scripts). Session stores the tab's `sqlConnection`.
+- Terminal tabs: `TerminalSession.swift` (SwiftTerm `RoxyTerminalView` + login shell; cwd polled via proc_pidinfo).
+  `TerminalAttention.swift` — Claude Code awareness: detects Claude as the pty's foreground process (native binary or node cli.js),
+  state working/idle from output activity (quiet ≥3 s after sustained non-echo output ⇒ "waiting"), OSC 9/777/99 + bell → attention;
+  `AttentionNotifier` posts macOS notifications (click selects the tab). Controller marks the tab (blue dot), dock badge, bounce;
+  Shift+Return sends ESC+CR to Claude for a new line. Toggle: View ▸ Notify When a Terminal Needs Me (Prefs.notifyTerminalAttention).
 - Testing the DB code: a throwaway server works (`initdb` + `pg_ctl`, PostgreSQL 18 is installed via Homebrew).
 
 ## Known risk areas to check after it compiles

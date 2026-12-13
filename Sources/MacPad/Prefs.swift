@@ -18,6 +18,7 @@ enum Prefs {
             "showExplorer": true,
             "showHiddenFiles": false,
             "showSQLNavigator": true,
+            "notifyTerminalAttention": true,
         ])
     }
 
@@ -28,6 +29,12 @@ enum Prefs {
             d.set(newValue, forKey: "showSQLNavigator")
             NotificationCenter.default.post(name: Notification.Name("MacPadSQLNavigatorToggled"), object: nil)
         }
+    }
+
+    /// Notify when a terminal tab needs the user (Claude Code waiting, bell, program notifications).
+    static var notifyTerminalAttention: Bool {
+        get { d.bool(forKey: "notifyTerminalAttention") }
+        set { d.set(newValue, forKey: "notifyTerminalAttention") }
     }
 
     static var fontSize: CGFloat {

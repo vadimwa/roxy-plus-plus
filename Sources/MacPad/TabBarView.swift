@@ -7,7 +7,16 @@ final class TabBarView: NSView {
         let id: UUID
         let title: String
         let dirty: Bool
+        /// Terminal wants the user (e.g. Claude Code is waiting).
+        var attention = false
+        /// Claude Code is working in this terminal.
+        var working = false
         let tooltip: String
+
+        init(id: UUID, title: String, dirty: Bool, attention: Bool = false, working: Bool = false, tooltip: String) {
+            self.id = id; self.title = title; self.dirty = dirty
+            self.attention = attention; self.working = working; self.tooltip = tooltip
+        }
     }
 
     enum ContextAction {
@@ -43,7 +52,7 @@ final class TabBarView: NSView {
 
     private func widths() -> [CGFloat] {
         items.map { item in
-            let w = (item.title as NSString).size(withAttributes: [.font: font]).width + (item.dirty ? 60 : 46)
+            let w = (item.title as NSString).size(withAttributes: [.font: font]).width + (item.dirty || item.attention || item.working ? 60 : 46)
             return min(maxWidth, max(minWidth, ceil(w)))
         }
     }
@@ -129,6 +138,20 @@ final class TabBarView: NSView {
             if item.dirty {
                 NSColor.systemRed.setFill()
                 NSBezierPath(ovalIn: NSRect(x: textX, y: f.midY - 3.5, width: 7, height: 7)).fill()
+                textX += 14
+            } else if item.attention {
+                // Waiting for the user: solid blue dot with a soft halo
+                NSColor.systemBlue.withAlphaComponent(0.25).setFill()
+                NSBezierPath(ovalIn: NSRect(x: textX - 2, y: f.midY - 5.5, width: 11, height: 11)).fill()
+                NSColor.systemBlue.setFill()
+                NSBezierPath(ovalIn: NSRect(x: textX, y: f.midY - 3.5, width: 7, height: 7)).fill()
+                textX += 14
+            } else if item.working {
+                // Working: green ring
+                NSColor.systemGreen.setStroke()
+                let ring = NSBezierPath(ovalIn: NSRect(x: textX + 0.75, y: f.midY - 2.75, width: 5.5, height: 5.5))
+                ring.lineWidth = 1.5
+                ring.stroke()
                 textX += 14
             }
             let paragraph = NSMutableParagraphStyle()

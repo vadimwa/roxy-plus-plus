@@ -4,24 +4,53 @@ import SwiftTerm
 
 /// A shell running in a terminal tab (SwiftTerm emulator + the user's login shell).
 final class TerminalSession: NSObject, LocalProcessTerminalViewDelegate {
-    let view: LocalProcessTerminalView
+    /// What Claude Code is doing in this tab (`.none` = it isn't running here).
+    enum ClaudeState { case none, working, idle }
+
+    let view: RoxyTerminalView
     private(set) var directory: String
     private(set) var title = ""
+    private(set) var claudeState: ClaudeState = .none
+    /// Set when the program asked for the user (bell, notification, Claude went quiet); cleared when the tab is viewed.
+    var needsAttention = false
     var onTitleChange: (() -> Void)?
     var onExit: (() -> Void)?
+    /// The tab wants the user: the message to show.
+    var onAttention: ((String) -> Void)?
     private var directoryTimer: Timer?
 
+    // Activity tracking for Claude Code
+    private let output = OutputActivity()
+    private var lastOutputCount = 0
+    private var lastInput = Date.distantPast
+    private var lastExplicitAttention = Date.distantPast
+    private var busyTicks = 0
+    private var quietTicks = 0
+    private var oscObservation: TerminalOscObservation?
+
     init(directory: URL?) {
-        view = LocalProcessTerminalView(frame: NSRect(x: 0, y: 0, width: 800, height: 500))
+        view = RoxyTerminalView(frame: NSRect(x: 0, y: 0, width: 800, height: 500))
         self.directory = (directory ?? FileManager.default.homeDirectoryForCurrentUser).path
         super.init()
         view.processDelegate = self
         view.optionAsMetaKey = false // keep ⌥ for typing special characters, like Terminal's default
+        view.onInput = { [weak self] in self?.lastInput = Date() }
+        view.setProcessOutputHandler { [output] in output.mark() }
+        // Desktop notifications sent by programs (Claude Code with preferredNotifChannel iterm2/ghostty/kitty)
+        oscObservation = view.observeOscEvents(codes: [9, 99, 777]) { [weak self] event in
+            guard let text = TerminalNotificationText.parse(code: event.code, payload: event.payload) else { return }
+            DispatchQueue.main.async { self?.requestAttention(text) }
+        }
         applyPreferences()
         start()
         // Most shells don't report `cd` to the terminal (zsh only does inside Apple's Terminal),
         // so read the shell's current folder from the system instead.
-        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.refreshDirectory() } }
+        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.refreshDirectory()
+                self?.refreshClaudeState()
+            }
+        }
         RunLoop.main.add(timer, forMode: .common)
         directoryTimer = timer
     }
@@ -33,6 +62,44 @@ final class TerminalSession: NSObject, LocalProcessTerminalViewDelegate {
               !path.isEmpty, path != directory else { return }
         directory = path
         onTitleChange?()
+    }
+
+    private func requestAttention(_ message: String) {
+        lastExplicitAttention = Date()
+        onAttention?(message)
+    }
+
+    /// Claude Code shows an animated status line while it works and goes quiet when it's done
+    /// or asking something, so quiet after sustained output (not typing echo) means it's waiting.
+    private func refreshClaudeState() {
+        let count = output.value
+        let hadOutput = count != lastOutputCount
+        lastOutputCount = count
+        guard let process = view.process, process.running,
+              ClaudeProcess.isForeground(ptyFD: process.childfd, shellPid: process.shellPid) else {
+            if claudeState != .none { claudeState = .none; busyTicks = 0; quietTicks = 0; onTitleChange?() }
+            return
+        }
+        var newState = claudeState == .none ? .idle : claudeState
+        if hadOutput {
+            quietTicks = 0
+            if Date().timeIntervalSince(lastInput) > 1.5 { busyTicks += 1 }
+            if busyTicks >= 3 { newState = .working }
+        } else {
+            busyTicks = 0
+            quietTicks += 1
+            if claudeState == .working && quietTicks >= 3 {
+                newState = .idle
+                // Claude's own notification (if set up) already said why
+                if Date().timeIntervalSince(lastExplicitAttention) > 15 {
+                    onAttention?("Claude is waiting for your input")
+                }
+            }
+        }
+        if newState != claudeState {
+            claudeState = newState
+            onTitleChange?()
+        }
     }
 
     /// Working directory of a process (empty/nil if it can't be read).
@@ -78,6 +145,7 @@ final class TerminalSession: NSObject, LocalProcessTerminalViewDelegate {
 
     func terminate() {
         directoryTimer?.invalidate()
+        oscObservation = nil
         guard view.process?.running == true else { return }
         view.terminate()
     }
@@ -85,6 +153,13 @@ final class TerminalSession: NSObject, LocalProcessTerminalViewDelegate {
     // MARK: - LocalProcessTerminalViewDelegate
 
     func sizeChanged(source: LocalProcessTerminalView, newCols: Int, newRows: Int) {}
+
+    func bellRang(source: LocalProcessTerminalView, style: BellStyle) {
+        if style.playsSound && NSApp.isActive && source.window?.isKeyWindow == true && source.superview != nil {
+            source.playDefaultBell()
+        }
+        DispatchQueue.main.async { self.requestAttention(self.claudeState == .none ? "The terminal rang the bell" : "Claude needs your attention") }
+    }
 
     func setTerminalTitle(source: LocalProcessTerminalView, title: String) {
         DispatchQueue.main.async {

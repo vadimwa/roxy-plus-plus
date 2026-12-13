@@ -16,6 +16,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     private let session = SessionStore()
     private var closedFiles: [URL] = []
     private var autosaveTimer: Timer?
+    private var shiftReturnMonitor: Any?
     private lazy var findInFiles: FindInFilesController = makeFindInFiles()
     private var appearanceObservation: NSKeyValueObservation?
 
@@ -35,6 +36,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         restoreSession()
         if docs.isEmpty { newDocument(nil) }
         setUpExplorer()
+        installShiftReturnMonitor()
+        AttentionNotifier.shared.onClick = { [weak self] id in self?.selectTab(id: id) }
+        AttentionNotifier.shared.setUp()
+        for name in [NSWindow.didBecomeKeyNotification, NSWindow.didDeminiaturizeNotification] {
+            NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.clearAttentionForCurrentTab() }
+            }
+        }
         // Terminal colors are fixed values, so refresh them when light/dark mode changes
         appearanceObservation = NSApp.observe(\.effectiveAppearance) { [weak self] _, _ in
             DispatchQueue.main.async { self?.docs.forEach { $0.terminal?.applyPreferences() } }
@@ -365,6 +374,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
                 editor.textView.scrollRangeToVisible(range)
             }
         }
+        clearAttentionForCurrentTab()
         refreshTabs()
         refreshTitle()
         refreshStatus()
@@ -424,6 +434,73 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         doc.terminal?.onExit = { [weak self, weak doc] in
             guard let self, let doc, self.docs.contains(where: { $0 === doc }) else { return }
             self.close(doc)
+        }
+        doc.terminal?.onAttention = { [weak self, weak doc] message in
+            guard let self, let doc else { return }
+            self.terminalNeedsAttention(doc, message: message)
+        }
+    }
+
+    // MARK: - Terminal attention (Claude Code waiting, bells, notifications)
+
+    /// True if the user can see this tab right now.
+    private func isWatching(_ doc: Document) -> Bool {
+        doc === current && NSApp.isActive && window?.isKeyWindow == true && window?.isMiniaturized == false
+    }
+
+    private func terminalNeedsAttention(_ doc: Document, message: String) {
+        guard let terminal = doc.terminal, !isWatching(doc), Prefs.notifyTerminalAttention else { return }
+        let first = !terminal.needsAttention
+        terminal.needsAttention = true
+        refreshTabs()
+        updateDockBadge()
+        let title = terminal.claudeState == .none ? doc.displayName : "Claude Code — \(terminal.folderName)"
+        AttentionNotifier.shared.post(tab: doc.id, title: title, body: message)
+        if first && !NSApp.isActive { NSApp.requestUserAttention(.informationalRequest) }
+    }
+
+    /// The user is looking at the current tab again: drop its marker.
+    func clearAttentionForCurrentTab() {
+        guard let doc = current, let terminal = doc.terminal, terminal.needsAttention, isWatching(doc) else { return }
+        terminal.needsAttention = false
+        AttentionNotifier.shared.clear(tab: doc.id)
+        refreshTabs()
+        updateDockBadge()
+    }
+
+    private func updateDockBadge() {
+        let count = docs.filter { $0.terminal?.needsAttention == true }.count
+        NSApp.dockTile.badgeLabel = count > 0 ? "\(count)" : nil
+    }
+
+    func selectTab(id: UUID) {
+        guard let i = docs.firstIndex(where: { $0.id == id }) else { return }
+        window?.makeKeyAndOrderFront(nil)
+        select(index: i)
+    }
+
+    @objc func toggleTerminalNotifications(_ sender: Any?) {
+        Prefs.notifyTerminalAttention.toggle()
+        if !Prefs.notifyTerminalAttention {
+            for doc in docs where doc.terminal?.needsAttention == true {
+                doc.terminal?.needsAttention = false
+                AttentionNotifier.shared.clear(tab: doc.id)
+            }
+            refreshTabs()
+            updateDockBadge()
+        }
+    }
+
+    /// Shift+Return in a terminal running Claude Code adds a new line instead of sending the message
+    /// (sends ESC+Return, which Claude reads as ⌥Return).
+    private func installShiftReturnMonitor() {
+        shiftReturnMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self, event.keyCode == 36 || event.keyCode == 76,
+                  event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .shift,
+                  let terminal = self.current?.terminal, terminal.claudeState != .none,
+                  self.window?.firstResponder === terminal.view else { return event }
+            terminal.view.send(txt: "\u{1b}\r")
+            return nil
         }
     }
 
@@ -713,6 +790,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     func refreshTabs() {
         tabBar.items = docs.map {
             TabBarView.Item(id: $0.id, title: $0.displayName, dirty: $0.isDirty,
+                            attention: $0.terminal?.needsAttention == true,
+                            working: $0.terminal?.claudeState == .working,
                             tooltip: $0.terminal?.directory ?? $0.url?.path ?? $0.displayName)
         }
         tabBar.selectedID = current?.id
@@ -1354,6 +1433,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             return current?.editor.sqlConsole.map { !$0.isRunning } ?? false
         case #selector(cancelSQLQuery(_:)):
             return current?.editor.sqlConsole?.isRunning ?? false
+        case #selector(toggleTerminalNotifications(_:)):
+            item.state = Prefs.notifyTerminalAttention ? .on : .off
         case #selector(toggleSQLNavigator(_:)):
             item.state = Prefs.showSQLNavigator ? .on : .off
         case #selector(disconnectSQL(_:)):
