@@ -17,6 +17,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     private var closedFiles: [URL] = []
     private var autosaveTimer: Timer?
     private var shiftReturnMonitor: Any?
+    private var fileWatchTimer: Timer?
     private lazy var findInFiles: FindInFilesController = makeFindInFiles()
     private var appearanceObservation: NSKeyValueObservation?
 
@@ -47,6 +48,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         // Terminal colors are fixed values, so refresh them when light/dark mode changes
         appearanceObservation = NSApp.observe(\.effectiveAppearance) { [weak self] _, _ in
             DispatchQueue.main.async { self?.docs.forEach { $0.terminal?.applyPreferences() } }
+        }
+        fileWatchTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refreshChangedFiles() }
         }
         autosaveTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
             self?.saveSession()
@@ -413,7 +417,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         return doc?.url?.deletingLastPathComponent()
     }
 
-    func newTerminal(in directory: URL?) {
+    @discardableResult
+    func newTerminal(in directory: URL?) -> Document {
         let doc = Document(terminalIn: directory)
         configureTerminal(doc)
         if let i = docs.firstIndex(where: { $0 === current }) {
@@ -423,6 +428,76 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             docs.append(doc)
             select(index: docs.count - 1)
         }
+        return doc
+    }
+
+    // MARK: - Claude Code
+
+    @objc func newClaudeTab(_ sender: Any?) {
+        newTerminal(in: projectFolder(for: current)).terminal?.run("claude")
+    }
+
+    /// The project a tab belongs to: its git repository, else the open folder, else the file's folder.
+    private func projectFolder(for doc: Document?) -> URL? {
+        if let terminal = doc?.terminal { return URL(fileURLWithPath: terminal.directory) }
+        guard let file = doc?.url else { return explorer.root }
+        let home = FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL.path
+        var dir = file.deletingLastPathComponent().standardizedFileURL
+        while dir.path != "/" && dir.path != home {
+            if FileManager.default.fileExists(atPath: dir.appendingPathComponent(".git").path) { return dir }
+            dir = dir.deletingLastPathComponent()
+        }
+        if let root = explorer.root, file.path.hasPrefix(root.standardizedFileURL.path + "/") { return root }
+        return file.deletingLastPathComponent()
+    }
+
+    /// Puts a reference to the current file (and selected lines) into a Claude tab, e.g. `@src/app.ts#L10-20`.
+    @objc func askClaudeAboutSelection(_ sender: Any?) {
+        guard let doc = current, !doc.isTerminal else { return }
+        if doc.isDirty || doc.url == nil { saveDocument(nil) }
+        guard let file = doc.url?.standardizedFileURL else { return }
+        let (first, last) = doc.editor.selectedLines
+        let hasSelection = doc.editor.textView.selectedRange().length > 0
+
+        func reference(base: String) -> String {
+            let path = file.path.hasPrefix(base + "/") ? String(file.path.dropFirst(base.count + 1)) : file.path
+            let quoted = path.contains(" ") ? "\"\(path)\"" : path
+            guard hasSelection else { return "@\(quoted) " }
+            return "@\(quoted)#L\(first)" + (last > first ? "-\(last)" : "") + " "
+        }
+
+        // A Claude tab working in this file's project, else any Claude tab
+        let claudeTabs = docs.filter { $0.terminal?.claudeState != nil && $0.terminal?.claudeState != TerminalSession.ClaudeState.none }
+        let target = claudeTabs.first { file.path.hasPrefix(($0.terminal?.programDirectory ?? "") + "/") } ?? claudeTabs.first
+        if let target, let terminal = target.terminal {
+            selectTab(id: target.id)
+            terminal.view.paste(text: reference(base: terminal.programDirectory))
+            window?.makeFirstResponder(terminal.view)
+            return
+        }
+        // No Claude yet: start one in the project, then hand it the reference once it's up
+        let project = projectFolder(for: doc) ?? file.deletingLastPathComponent()
+        let newDoc = newTerminal(in: project)
+        guard let terminal = newDoc.terminal else { return }
+        terminal.run("claude")
+        let ref = reference(base: project.standardizedFileURL.path)
+        var waited = 0
+        Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak terminal] timer in
+            MainActor.assumeIsolated {
+                waited += 1
+                guard let terminal, waited < 60 else { timer.invalidate(); return }
+                guard terminal.claudeState != .none else { return }
+                timer.invalidate()
+                // Give Claude a moment to draw its input box
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { terminal.view.paste(text: ref) }
+            }
+        }
+    }
+
+    private func openReference(_ ref: FileReference) {
+        open(urls: [ref.url])
+        guard let doc = current, doc.isSameFile(ref.url), let line = ref.line else { return }
+        DispatchQueue.main.async { doc.editor.goTo(line: line, column: max(0, (ref.column ?? 1) - 1)) }
     }
 
     private func configureTerminal(_ doc: Document) {
@@ -435,6 +510,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             guard let self, let doc, self.docs.contains(where: { $0 === doc }) else { return }
             self.close(doc)
         }
+        doc.terminal?.onOpenFile = { [weak self] ref in self?.openReference(ref) }
         doc.terminal?.onAttention = { [weak self, weak doc] message in
             guard let self, let doc else { return }
             self.terminalNeedsAttention(doc, message: message)
@@ -694,7 +770,16 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         }
     }
 
-    private func reload(_ doc: Document, encoding: FileEncoding? = nil) {
+    /// Files changed on disk by other programs (e.g. Claude Code) update right away if they have no unsaved edits.
+    private func refreshChangedFiles() {
+        for doc in docs where !doc.isDirty && !doc.isTerminal {
+            guard let url = doc.url, let known = doc.fileModificationDate,
+                  let now = FileIO.modificationDate(url), now.timeIntervalSince(known) > 0.01 else { continue }
+            reload(doc, quiet: true)
+        }
+    }
+
+    private func reload(_ doc: Document, encoding: FileEncoding? = nil, quiet: Bool = false) {
         guard let url = doc.url else { return }
         do {
             let text: String
@@ -715,7 +800,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
                 enc = loaded.encoding
                 eol = loaded.lineEnding
             }
-            if text != doc.text { doc.editor.replaceAllText(with: text) }
+            if text != doc.text {
+                if quiet { doc.editor.applyExternalText(text) } else { doc.editor.replaceAllText(with: text) }
+            }
             doc.encoding = enc
             doc.lineEnding = eol
             doc.isDirty = false
@@ -745,6 +832,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
                 let doc = Document(terminalIn: exists ? URL(fileURLWithPath: dir) : nil, id: tab.id)
                 configureTerminal(doc)
                 docs.append(doc)
+                if tab.claude == true {
+                    // Back into the same Claude conversation
+                    let id = tab.claudeSession.flatMap { UUID(uuidString: $0) }
+                    doc.terminal?.run(id.map { "claude --resume \($0.uuidString.lowercased())" } ?? "claude")
+                }
                 continue
             }
             let url = tab.path.map { URL(fileURLWithPath: $0) }
@@ -1433,6 +1525,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             return current?.editor.sqlConsole.map { !$0.isRunning } ?? false
         case #selector(cancelSQLQuery(_:)):
             return current?.editor.sqlConsole?.isRunning ?? false
+        case #selector(askClaudeAboutSelection(_:)):
+            return current.map { !$0.isTerminal } ?? false
         case #selector(toggleTerminalNotifications(_:)):
             item.state = Prefs.notifyTerminalAttention ? .on : .off
         case #selector(toggleSQLNavigator(_:)):

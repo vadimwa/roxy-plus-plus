@@ -11,6 +11,10 @@ final class TerminalSession: NSObject, LocalProcessTerminalViewDelegate {
     private(set) var directory: String
     private(set) var title = ""
     private(set) var claudeState: ClaudeState = .none
+    /// Claude Code's process while it runs in this tab.
+    private(set) var claudePid: pid_t?
+    /// ⌘-clicked a file path in the output.
+    var onOpenFile: ((FileReference) -> Void)?
     /// Set when the program asked for the user (bell, notification, Claude went quiet); cleared when the tab is viewed.
     var needsAttention = false
     var onTitleChange: (() -> Void)?
@@ -35,6 +39,11 @@ final class TerminalSession: NSObject, LocalProcessTerminalViewDelegate {
         view.processDelegate = self
         view.optionAsMetaKey = false // keep ⌥ for typing special characters, like Terminal's default
         view.onInput = { [weak self] in self?.lastInput = Date() }
+        view.onOpenLink = { [weak self] link in
+            guard let self, let ref = FileReference.resolve(link, base: self.programDirectory) else { return false }
+            self.onOpenFile?(ref)
+            return true
+        }
         view.setProcessOutputHandler { [output] in output.mark() }
         // Desktop notifications sent by programs (Claude Code with preferredNotifChannel iterm2/ghostty/kitty)
         oscObservation = view.observeOscEvents(codes: [9, 99, 777]) { [weak self] event in
@@ -76,10 +85,12 @@ final class TerminalSession: NSObject, LocalProcessTerminalViewDelegate {
         let hadOutput = count != lastOutputCount
         lastOutputCount = count
         guard let process = view.process, process.running,
-              ClaudeProcess.isForeground(ptyFD: process.childfd, shellPid: process.shellPid) else {
+              let pid = ClaudeProcess.foreground(ptyFD: process.childfd, shellPid: process.shellPid) else {
+            claudePid = nil
             if claudeState != .none { claudeState = .none; busyTicks = 0; quietTicks = 0; onTitleChange?() }
             return
         }
+        claudePid = pid
         var newState = claudeState == .none ? .idle : claudeState
         if hadOutput {
             quietTicks = 0
@@ -100,6 +111,23 @@ final class TerminalSession: NSObject, LocalProcessTerminalViewDelegate {
             claudeState = newState
             onTitleChange?()
         }
+    }
+
+    /// Folder of the program in the foreground (Claude's own folder while it runs), else the shell's.
+    var programDirectory: String {
+        if let pid = claudePid, let dir = TerminalSession.currentDirectory(of: pid), !dir.isEmpty { return dir }
+        return directory
+    }
+
+    /// The Claude conversation running in this tab, to resume it after a restart.
+    var claudeSessionID: String? {
+        guard claudeState != .none, let pid = claudePid else { return nil }
+        return ClaudeProcess.sessionID(pid: pid, directory: programDirectory)
+    }
+
+    /// Types a command into the shell and runs it.
+    func run(_ command: String) {
+        view.send(txt: command + "\r")
     }
 
     /// Working directory of a process (empty/nil if it can't be read).

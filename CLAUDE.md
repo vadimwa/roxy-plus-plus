@@ -52,6 +52,12 @@ It was written in a Claude (Cowork) cloud session **without access to a Swift co
   state working/idle from output activity (quiet ≥3 s after sustained non-echo output ⇒ "waiting"), OSC 9/777/99 + bell → attention;
   `AttentionNotifier` posts macOS notifications (click selects the tab). Controller marks the tab (blue dot), dock badge, bounce;
   Shift+Return sends ESC+CR to Claude for a new line. Toggle: View ▸ Notify When a Terminal Needs Me (Prefs.notifyTerminalAttention).
+  ⌘-click a path in terminal output → `FileReference.resolve` (relative to Claude's cwd; :line:col, #L, (line)) opens it in an editor tab.
+  File ▸ New Claude Tab (⌃⌘C, starts `claude` in the git root). Edit ▸ Ask Claude About This (⌃⌘K, also editor context menu) pastes
+  `@path#L10-20` into a Claude tab (bracketed paste), starting one if needed. Session saves Claude tabs (`claude`, `claudeSession` =
+  newest ~/.claude/projects/<cwd-mangled>/*.jsonl since the process started) and reopens them with `claude --resume <id>`.
+  Clean open files are polled every 1 s; outside changes are applied as a minimal edit (`EditorView.applyExternalText`) and the
+  changed lines flash yellow (`EditorTextView.flash`).
 - Testing the DB code: a throwaway server works (`initdb` + `pg_ctl`, PostgreSQL 18 is installed via Homebrew).
 
 ## Known risk areas to check after it compiles

@@ -480,8 +480,58 @@ final class EditorTextView: NSTextView {
 
     // MARK: - Drawing
 
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let menu = super.menu(for: event) ?? NSMenu()
+        let item = NSMenuItem(title: "Ask Claude About This", action: #selector(MainWindowController.askClaudeAboutSelection(_:)), keyEquivalent: "")
+        menu.insertItem(item, at: 0)
+        menu.insertItem(.separator(), at: 1)
+        return menu
+    }
+
+    // Lines changed by another program (e.g. Claude Code), briefly highlighted
+    private var flashRanges: [NSRange] = []
+    private var flashAlpha: CGFloat = 0
+    private var flashTimer: Timer?
+
+    func flash(_ ranges: [NSRange]) {
+        flashTimer?.invalidate()
+        flashRanges = ranges
+        flashAlpha = 1
+        needsDisplay = true
+        var ticks = 0
+        let timer = Timer(timeInterval: 0.05, repeats: true) { [weak self] timer in
+            MainActor.assumeIsolated {
+                guard let self else { timer.invalidate(); return }
+                ticks += 1
+                guard ticks > 60 else { return } // hold for 3 s, then fade over 1 s
+                self.flashAlpha = max(0, 1 - CGFloat(ticks - 60) / 20)
+                if self.flashAlpha == 0 { self.flashRanges = []; timer.invalidate() }
+                self.needsDisplay = true
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        flashTimer = timer
+    }
+
+    private func drawFlash(in rect: NSRect) {
+        guard !flashRanges.isEmpty, flashAlpha > 0, let lm = layoutManager, let tc = textContainer else { return }
+        let length = ns.length
+        NSColor.systemYellow.withAlphaComponent(0.3 * flashAlpha).setFill()
+        for range in flashRanges {
+            let r = NSIntersectionRange(range, NSRange(location: 0, length: length))
+            guard r.length > 0 || range.location == length else { continue }
+            let glyphs = lm.glyphRange(forCharacterRange: r, actualCharacterRange: nil)
+            lm.enumerateLineFragments(forGlyphRange: glyphs) { frag, _, _, _, _ in
+                let line = NSRect(x: 0, y: frag.minY + self.textContainerOrigin.y, width: self.bounds.width, height: frag.height)
+                line.intersection(rect).fill()
+            }
+            _ = tc
+        }
+    }
+
     override func drawBackground(in rect: NSRect) {
         super.drawBackground(in: rect)
+        drawFlash(in: rect)
         guard highlightCurrentLine, selectedRanges.count == 1, multiCarets.isEmpty,
               let lm = layoutManager, let tc = textContainer else { return }
         let sel = selectedRange()

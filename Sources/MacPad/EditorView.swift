@@ -449,6 +449,58 @@ final class EditorView: NSView, NSTextViewDelegate {
 
     // MARK: - Text
 
+    /// Takes a new version of the file written by another program: replaces only what changed
+    /// (keeps scroll position and caret) and highlights the changed lines.
+    func applyExternalText(_ text: String) {
+        let old = textView.string as NSString
+        let new = text as NSString
+        let oldLen = old.length, newLen = new.length
+        var prefix = 0
+        let maxPrefix = min(oldLen, newLen)
+        while prefix < maxPrefix && old.character(at: prefix) == new.character(at: prefix) { prefix += 1 }
+        if prefix > 0 && prefix < maxPrefix && UTF16.isLeadSurrogate(old.character(at: prefix - 1)) { prefix -= 1 }
+        var suffix = 0
+        let maxSuffix = maxPrefix - prefix
+        while suffix < maxSuffix && old.character(at: oldLen - 1 - suffix) == new.character(at: newLen - 1 - suffix) { suffix += 1 }
+        if suffix > 0 && suffix < maxSuffix && UTF16.isTrailSurrogate(new.character(at: newLen - suffix)) { suffix -= 1 }
+        let changed = EditorView.changedLines(old: textView.string, new: text)
+        textView.replace(NSRange(location: prefix, length: oldLen - prefix - suffix),
+                         with: new.substring(with: NSRange(location: prefix, length: newLen - prefix - suffix)))
+        textView.flash(changed)
+    }
+
+    /// Character ranges (in `new`) of the lines that are new or changed compared with `old`.
+    static func changedLines(old: String, new: String) -> [NSRange] {
+        let ns = new as NSString
+        var newLines: [Substring] = []
+        var ranges: [NSRange] = []
+        ns.enumerateSubstrings(in: NSRange(location: 0, length: ns.length), options: [.byLines, .substringNotRequired]) { _, _, enclosing, _ in
+            ranges.append(enclosing)
+        }
+        let oldLines = old.split(separator: "\n", omittingEmptySubsequences: false)
+        newLines = new.split(separator: "\n", omittingEmptySubsequences: false)
+        guard oldLines.count + newLines.count < 60_000 else { return [] }
+        var result: [NSRange] = []
+        for change in newLines.difference(from: oldLines) {
+            if case let .insert(offset, _, _) = change, offset < ranges.count {
+                if let last = result.last, NSMaxRange(last) == ranges[offset].location {
+                    result[result.count - 1] = NSUnionRange(last, ranges[offset])
+                } else {
+                    result.append(ranges[offset])
+                }
+            }
+        }
+        return result
+    }
+
+    /// 1-based line numbers of the selection (first, last).
+    var selectedLines: (Int, Int) {
+        let sel = textView.selectedRange()
+        let first = lineIndex.line(containing: sel.location) + 1
+        let endLoc = sel.length > 0 ? NSMaxRange(sel) - 1 : sel.location
+        return (first, max(first, lineIndex.line(containing: endLoc) + 1))
+    }
+
     /// Replaces the whole text (undoable).
     func replaceAllText(with text: String) {
         let sel = textView.selectedRange()

@@ -14,6 +14,9 @@ struct SessionTab: Codable {
     var sqlConnection: UUID?
     /// Set for terminal tabs: the folder the shell was last in.
     var terminalDirectory: String?
+    /// Terminal tab was running Claude Code; reopen it (resuming `claudeSession` if known).
+    var claude: Bool?
+    var claudeSession: String?
 }
 
 struct SessionData: Codable {
@@ -52,11 +55,17 @@ final class SessionStore {
         var tabs: [SessionTab] = []
         var keep = Set<String>()
 
+        var claudeSessions = Set<String>()
         for doc in docs {
             if let terminal = doc.terminal {
+                let running = terminal.claudeState != .none
+                // Two tabs can't resume the same conversation
+                var conversation = running ? terminal.claudeSessionID : nil
+                if let c = conversation, !claudeSessions.insert(c).inserted { conversation = nil }
                 tabs.append(SessionTab(id: doc.id, path: nil, untitledIndex: 0, dirty: false, hasBackup: false,
                                        encoding: .utf8, lineEnding: .lf, language: Language.plain.id, selection: 0,
-                                       modificationDate: nil, terminalDirectory: terminal.directory))
+                                       modificationDate: nil, terminalDirectory: running ? terminal.programDirectory : terminal.directory,
+                                       claude: running ? true : nil, claudeSession: conversation))
                 continue
             }
             let needsBackup = doc.isDirty || (doc.url == nil && !doc.text.isEmpty)
