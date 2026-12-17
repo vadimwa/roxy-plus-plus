@@ -12,6 +12,7 @@ final class LineNumberRuler: NSRulerView {
         super.init(scrollView: scrollView, orientation: .verticalRuler)
         clientView = textView
         ruleThickness = 40
+        clipsToBounds = true // macOS 14+ lets views draw outside their frame by default
     }
 
     required init(coder: NSCoder) {
@@ -37,7 +38,8 @@ final class LineNumberRuler: NSRulerView {
         Theme.gutterBackground.setFill()
         bounds.intersection(rect).fill()
         Theme.separator.setFill()
-        NSRect(x: bounds.maxX - 1, y: rect.minY, width: 1, height: rect.height).fill()
+        // Only inside the gutter: `rect` can reach past it, which left a stray line over the tab bar and terminal
+        NSRect(x: bounds.maxX - 1, y: rect.minY, width: 1, height: rect.height).intersection(bounds).fill()
 
         guard let tv = textView, let lm = tv.layoutManager, let tc = tv.textContainer else { return }
         let text = tv.string as NSString
