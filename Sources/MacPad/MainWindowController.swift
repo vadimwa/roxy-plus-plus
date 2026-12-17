@@ -13,6 +13,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     let explorer = FileExplorerView()
     private let splitView = NSSplitView()
     private var explorerWidth: CGFloat = 240
+    let agentsPane = AgentsPaneView()
+    private let agentMonitor = AgentMonitor()
+    /// [editor area | agents pane], the right-hand side of `splitView`
+    private let agentsSplit = NSSplitView()
+    private var agentsTimer: Timer?
     private let session = SessionStore()
     private var closedFiles: [URL] = []
     private var autosaveTimer: Timer?
@@ -37,6 +42,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         restoreSession()
         if docs.isEmpty { newDocument(nil) }
         setUpExplorer()
+        setUpAgentsPane()
         installShiftReturnMonitor()
         AttentionNotifier.shared.onClick = { [weak self] id in self?.selectTab(id: id) }
         AttentionNotifier.shared.setUp()
@@ -82,8 +88,16 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         ])
         let mainArea = NSView()
         explorer.frame = NSRect(x: 0, y: 0, width: explorerWidth, height: 600)
+        agentsSplit.isVertical = true
+        agentsSplit.dividerStyle = .thin
+        agentsSplit.delegate = self
+        agentsPane.frame = NSRect(x: 0, y: 0, width: Prefs.agentsWidth, height: 600)
+        agentsSplit.addArrangedSubview(mainArea)
+        agentsSplit.addArrangedSubview(agentsPane)
+        agentsSplit.setHoldingPriority(NSLayoutConstraint.Priority(250), forSubviewAt: 0)
+        agentsSplit.setHoldingPriority(NSLayoutConstraint.Priority(260), forSubviewAt: 1)
         splitView.addArrangedSubview(explorer)
-        splitView.addArrangedSubview(mainArea)
+        splitView.addArrangedSubview(agentsSplit)
         splitView.setHoldingPriority(NSLayoutConstraint.Priority(260), forSubviewAt: 0)
         splitView.setHoldingPriority(NSLayoutConstraint.Priority(250), forSubviewAt: 1)
 
@@ -118,6 +132,51 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         }
         findBar.isHidden = true
         explorer.isHidden = !Prefs.showExplorer
+        agentsPane.isHidden = !Prefs.showAgents
+    }
+
+    // MARK: - Agents pane
+
+    private func setUpAgentsPane() {
+        agentMonitor.roxyTabs = { [weak self] in self?.docs ?? [] }
+        agentsPane.onSelectTab = { [weak self] id in self?.selectTab(id: id) }
+        agentsPane.onNewAgent = { [weak self] in self?.newClaudeTab(nil) }
+        agentsPane.onHide = { [weak self] in self?.toggleAgentsPane(nil) }
+        let timer = Timer(timeInterval: 2, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refreshAgents() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        agentsTimer = timer
+        if !agentsPane.isHidden {
+            DispatchQueue.main.async { [weak self] in
+                self?.placeAgentsDivider()
+                self?.refreshAgents()
+            }
+        }
+    }
+
+    private func placeAgentsDivider() {
+        agentsSplit.layoutSubtreeIfNeeded()
+        let width = agentsSplit.bounds.width
+        guard width > 0, !agentsPane.isHidden else { return }
+        agentsSplit.setPosition(width - Prefs.agentsWidth - agentsSplit.dividerThickness, ofDividerAt: 0)
+    }
+
+    func refreshAgents() {
+        guard !agentsPane.isHidden, window?.isVisible == true else { return }
+        agentsPane.update(agentMonitor.scan(), selectedTab: current?.id)
+    }
+
+    @objc func toggleAgentsPane(_ sender: Any?) {
+        let show = agentsPane.isHidden
+        if !show { rememberAgentsWidth() }
+        agentsPane.isHidden = !show
+        Prefs.showAgents = show
+        agentsSplit.adjustSubviews()
+        if show {
+            placeAgentsDivider()
+            refreshAgents()
+        }
     }
 
     private func wireCallbacks() {
@@ -235,9 +294,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         // Remember the sidebar width; first launch starts at 240 pt
         let hasSavedWidth = UserDefaults.standard.object(forKey: "NSSplitView Subview Frames ExplorerSplit") != nil
         splitView.autosaveName = "ExplorerSplit"
-        if !hasSavedWidth {
-            DispatchQueue.main.async { [weak self] in
-                guard let self, !self.explorer.isHidden else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, !self.explorer.isHidden else { return }
+            self.splitView.layoutSubtreeIfNeeded()
+            // First launch, or a saved width that leaves no room for the editor: back to 240 pt
+            if !hasSavedWidth || self.splitView.bounds.width - self.explorer.frame.width < 360 {
                 self.splitView.setPosition(self.explorerWidth, ofDividerAt: 0)
             }
         }
@@ -284,11 +345,19 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     // MARK: - NSSplitViewDelegate
 
     func splitView(_ splitView: NSSplitView, constrainMinCoordinate proposedMinimumPosition: CGFloat, ofSubviewAt dividerIndex: Int) -> CGFloat {
-        140
+        if splitView === agentsSplit { return max(splitView.bounds.width * 0.4, splitView.bounds.width - 560) } // agents pane ≤ 560 wide
+        return 140
     }
 
     func splitView(_ splitView: NSSplitView, constrainMaxCoordinate proposedMaximumPosition: CGFloat, ofSubviewAt dividerIndex: Int) -> CGFloat {
-        max(140, splitView.bounds.width - 360)
+        if splitView === agentsSplit { return splitView.bounds.width - 220 } // agents pane ≥ 220 wide
+        return max(140, splitView.bounds.width - 360)
+    }
+
+    /// Remember the agents pane width (called when hiding it and on quit).
+    private func rememberAgentsWidth() {
+        let w = agentsPane.frame.width
+        if !agentsPane.isHidden && w >= 220 && w <= 560 { Prefs.agentsWidth = w }
     }
 
     func splitView(_ splitView: NSSplitView, canCollapseSubview subview: NSView) -> Bool { false }
@@ -382,6 +451,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         refreshTabs()
         refreshTitle()
         refreshStatus()
+        refreshAgents()
     }
 
     private func focusCurrent() {
@@ -816,6 +886,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     // MARK: - Session
 
     func saveSession() {
+        rememberAgentsWidth()
         // Scripts save themselves; write any pending edits now (e.g. on quit).
         for doc in docs where doc.isDirty && SQLScripts.isScript(doc.url) { saveScriptNow(doc) }
         let selected = current.flatMap { cur in docs.firstIndex(where: { $0 === cur }) } ?? 0
@@ -1527,6 +1598,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             return current?.editor.sqlConsole?.isRunning ?? false
         case #selector(askClaudeAboutSelection(_:)):
             return current.map { !$0.isTerminal } ?? false
+        case #selector(toggleAgentsPane(_:)):
+            item.state = agentsPane.isHidden ? .off : .on
         case #selector(toggleTerminalNotifications(_:)):
             item.state = Prefs.notifyTerminalAttention ? .on : .off
         case #selector(toggleSQLNavigator(_:)):

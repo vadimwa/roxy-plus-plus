@@ -58,6 +58,13 @@ It was written in a Claude (Cowork) cloud session **without access to a Swift co
   newest ~/.claude/projects/<cwd-mangled>/*.jsonl since the process started) and reopens them with `claude --resume <id>`.
   Clean open files are polled every 1 s; outside changes are applied as a minimal edit (`EditorView.applyExternalText`) and the
   changed lines flash yellow (`EditorTextView.flash`).
+- `AgentsPane.swift` — View ▸ Agents (⌃⌘A): right-hand pane (own split `agentsSplit` = [editor area | pane], so the explorer's
+  autosaved split stays 2 views). `AgentMonitor.scan()` every 2 s: Claude in roxy++ tabs (state from TerminalSession) + every other
+  interactive Claude process on the Mac (proc_listallpids; skips apps, helpers like `ugrep` = the claude binary under another argv0,
+  `claude mcp`, nested claudes). Transcript (`ClaudeProcess.transcript`: --resume/--session-id arg, else newest jsonl since start)
+  gives ai-title/custom-title, last-prompt, cost-state.totalCostUSD and the phase (end_turn ⇒ waiting; tool_use pending ⇒
+  working / "needs approval" after 15 s). Click: roxy++ tab, or activates the host app (first ancestor that is a regular app).
+- Testing aid: `MACPAD_SNAPSHOT=/path.png` env var saves a picture of the window 4 s after launch (screencapture isn't allowed).
 - Testing the DB code: a throwaway server works (`initdb` + `pg_ctl`, PostgreSQL 18 is installed via Homebrew).
 
 ## Known risk areas to check after it compiles

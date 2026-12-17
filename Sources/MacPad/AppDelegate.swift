@@ -42,6 +42,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         controller.showWindow(nil)
         controller.window?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+        // Testing aid: MACPAD_SNAPSHOT=/path.png saves a picture of the window after launch
+        if let path = ProcessInfo.processInfo.environment["MACPAD_SNAPSHOT"], let view = controller.window?.contentView {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
+                guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
+                view.cacheDisplay(in: view.bounds, to: rep)
+                try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
+            }
+        }
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {

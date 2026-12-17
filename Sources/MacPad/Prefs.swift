@@ -19,6 +19,7 @@ enum Prefs {
             "showHiddenFiles": false,
             "showSQLNavigator": true,
             "notifyTerminalAttention": true,
+            "showAgents": false,
         ])
     }
 
@@ -35,6 +36,16 @@ enum Prefs {
     static var notifyTerminalAttention: Bool {
         get { d.bool(forKey: "notifyTerminalAttention") }
         set { d.set(newValue, forKey: "notifyTerminalAttention") }
+    }
+
+    static var agentsWidth: CGFloat {
+        get { let w = d.double(forKey: "agentsWidth"); return w >= 200 ? CGFloat(w) : 300 }
+        set { d.set(Double(newValue), forKey: "agentsWidth") }
+    }
+
+    static var showAgents: Bool {
+        get { d.bool(forKey: "showAgents") }
+        set { d.set(newValue, forKey: "showAgents") }
     }
 
     static var fontSize: CGFloat {

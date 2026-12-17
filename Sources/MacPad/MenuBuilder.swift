@@ -236,6 +236,7 @@ enum MenuBuilder {
         add(view, "Show Invisible Characters", #selector(MainWindowController.toggleInvisibles(_:)))
         view.addItem(.separator())
         add(view, "File Explorer", #selector(MainWindowController.toggleExplorer(_:)), "e", [.command, .control])
+        add(view, "Agents", #selector(MainWindowController.toggleAgentsPane(_:)), "a", [.command, .control])
         add(view, "Show Hidden Files", #selector(MainWindowController.toggleHiddenFiles(_:)), ".", [.command, .shift])
         add(view, "Notify When a Terminal Needs Me", #selector(MainWindowController.toggleTerminalNotifications(_:)))
         view.addItem(.separator())

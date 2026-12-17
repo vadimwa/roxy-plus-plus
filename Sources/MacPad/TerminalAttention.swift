@@ -92,14 +92,44 @@ enum ClaudeProcess {
     /// The conversation Claude process `pid` is writing: the newest transcript in
     /// ~/.claude/projects/<folder>/ changed since the process started.
     static func sessionID(pid: pid_t, directory: String) -> String? {
+        transcript(pid: pid, directory: directory)?.deletingPathExtension().lastPathComponent
+    }
+
+    /// The account's home folder (not a test override), where Claude Code keeps its data.
+    static let realHome: String = {
+        if let pw = getpwuid(getuid()), let dir = pw.pointee.pw_dir { return String(cString: dir) }
+        return NSHomeDirectory()
+    }()
+
+    static func startTime(_ pid: pid_t) -> Date? {
         var info = proc_bsdinfo()
         let size = Int32(MemoryLayout<proc_bsdinfo>.size)
         guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size else { return nil }
-        let started = Date(timeIntervalSince1970: TimeInterval(info.pbi_start_tvsec))
+        return Date(timeIntervalSince1970: TimeInterval(info.pbi_start_tvsec))
+    }
+
+    static func parent(of pid: pid_t) -> pid_t? {
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+        guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size else { return nil }
+        return pid_t(info.pbi_ppid)
+    }
+
+    /// Transcript file of the conversation process `pid` is running (`--resume <id>` / `--session-id <id>`
+    /// on its command line, else the newest one written since it started).
+    static func transcript(pid: pid_t, directory: String) -> URL? {
+        guard let started = startTime(pid) else { return nil }
         let config = ProcessInfo.processInfo.environment["CLAUDE_CONFIG_DIR"].map { URL(fileURLWithPath: $0) }
-            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude")
+            ?? URL(fileURLWithPath: realHome).appendingPathComponent(".claude")
         let folder = String(directory.map { $0.isLetter || $0.isNumber ? $0 : "-" })
         let dir = config.appendingPathComponent("projects").appendingPathComponent(folder)
+        let args = arguments(of: pid)
+        for flag in ["--resume", "-r", "--session-id"] {
+            if let i = args.firstIndex(of: flag), i + 1 < args.count, UUID(uuidString: args[i + 1]) != nil {
+                let url = dir.appendingPathComponent(args[i + 1].lowercased() + ".jsonl")
+                if FileManager.default.fileExists(atPath: url.path) { return url }
+            }
+        }
         guard let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey]) else { return nil }
         let newest = files.filter { $0.pathExtension == "jsonl" }
             .compactMap { url -> (URL, Date)? in
@@ -108,18 +138,25 @@ enum ClaudeProcess {
                 return (url, d)
             }
             .max { $0.1 < $1.1 }
-        return newest.map { $0.0.deletingPathExtension().lastPathComponent }
+        return newest?.0
     }
 
-    private static func isClaude(_ pid: pid_t) -> Bool {
+    static func isClaude(_ pid: pid_t) -> Bool {
         var nameBuf = [CChar](repeating: 0, count: 256)
         proc_name(pid, &nameBuf, UInt32(nameBuf.count))
         let name = String(cString: nameBuf).lowercased()
-        if name == "claude" { return true }
 
         var pathBuf = [CChar](repeating: 0, count: Int(MAXPATHLEN) * 4)
-        if proc_pidpath(pid, &pathBuf, UInt32(pathBuf.count)) > 0 {
-            let path = String(cString: pathBuf).lowercased()
+        let path = proc_pidpath(pid, &pathBuf, UInt32(pathBuf.count)) > 0 ? String(cString: pathBuf).lowercased() : ""
+        // Apps (e.g. the Claude desktop app, Claude.app/Contents/MacOS/Claude) aren't Claude Code
+        if path.contains(".app/contents/") || NSRunningApplication(processIdentifier: pid)?.bundleURL != nil { return false }
+        // The native binary also runs as helpers (e.g. "ugrep", "rg") under other names
+        if path.contains("/claude/versions/") || name == "claude" {
+            let argv0 = ((arguments(of: pid).first ?? "") as NSString).lastPathComponent.lowercased()
+            return argv0.isEmpty || argv0.contains("claude") || argv0 == (path as NSString).lastPathComponent
+        }
+
+        if !path.isEmpty {
             // The native installer runs ~/.local/share/claude/versions/<version>
             if path.contains("/claude/versions/") || path.hasSuffix("/claude") { return true }
         }
@@ -132,7 +169,7 @@ enum ClaudeProcess {
         return false
     }
 
-    private static func arguments(of pid: pid_t) -> [String] {
+    static func arguments(of pid: pid_t) -> [String] {
         var mib: [Int32] = [CTL_KERN, KERN_PROCARGS2, pid]
         var size = 0
         guard sysctl(&mib, 3, nil, &size, nil, 0) == 0, size > MemoryLayout<Int32>.size else { return [] }

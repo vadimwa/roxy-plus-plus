@@ -11,6 +11,10 @@ final class TerminalSession: NSObject, LocalProcessTerminalViewDelegate {
     private(set) var directory: String
     private(set) var title = ""
     private(set) var claudeState: ClaudeState = .none
+    /// When Claude last finished working (nil while it works).
+    private(set) var idleSince: Date?
+    /// The latest thing the program asked for (notification text).
+    private(set) var lastMessage: String?
     /// Claude Code's process while it runs in this tab.
     private(set) var claudePid: pid_t?
     /// ⌘-clicked a file path in the output.
@@ -75,6 +79,7 @@ final class TerminalSession: NSObject, LocalProcessTerminalViewDelegate {
 
     private func requestAttention(_ message: String) {
         lastExplicitAttention = Date()
+        lastMessage = message
         onAttention?(message)
     }
 
@@ -87,6 +92,8 @@ final class TerminalSession: NSObject, LocalProcessTerminalViewDelegate {
         guard let process = view.process, process.running,
               let pid = ClaudeProcess.foreground(ptyFD: process.childfd, shellPid: process.shellPid) else {
             claudePid = nil
+            idleSince = nil
+            lastMessage = nil
             if claudeState != .none { claudeState = .none; busyTicks = 0; quietTicks = 0; onTitleChange?() }
             return
         }
@@ -108,6 +115,8 @@ final class TerminalSession: NSObject, LocalProcessTerminalViewDelegate {
             }
         }
         if newState != claudeState {
+            if newState == .working { idleSince = nil; lastMessage = nil }
+            if newState == .idle { idleSince = Date() }
             claudeState = newState
             onTitleChange?()
         }
@@ -131,7 +140,7 @@ final class TerminalSession: NSObject, LocalProcessTerminalViewDelegate {
     }
 
     /// Working directory of a process (empty/nil if it can't be read).
-    private static func currentDirectory(of pid: pid_t) -> String? {
+    static func currentDirectory(of pid: pid_t) -> String? {
         var info = proc_vnodepathinfo()
         let size = Int32(MemoryLayout<proc_vnodepathinfo>.size)
         guard proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &info, size) == size else { return nil }
